@@ -35,6 +35,7 @@ int RunSelfTest(const ws& outFile) {
         { ws d; bool ok = FileIndexScanSelfTest(d); check(L"file index saves a scan (the crash)", ok, d); }
         { ws d; bool ok = FileIndexIdleSelfTest(d); check(L"file index is let go when nobody searches", ok, d); }
         { ws d; bool ok = IconTrimSelfTest(d); check(L"icons: unused icons are let go, held ones stay", ok, d); }
+        { ws d; bool ok = EdgeSwipeSelfTest(d); check(L"edge swipes: off then on puts back what was there", ok, d); }
         {   // search that learns: what you pick for a query rises for that query (and longer ones that start the same), and nothing else moves
             HabitRecord(L"dxtest qq", RKind::File, L"C:\\dxtest\\picked.txt"); HabitRecord(L"dxtest qq", RKind::File, L"C:\\dxtest\\picked.txt");
             double same = HabitBoost(L"dxtest qq", RKind::File, L"C:\\dxtest\\picked.txt"), longer = HabitBoost(L"dxtest qqx", RKind::File, L"C:\\dxtest\\picked.txt");

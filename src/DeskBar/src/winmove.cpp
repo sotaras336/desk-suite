@@ -2,7 +2,10 @@
 #include "bar.h"
 #include "flyout.h"
 
+void GuardsUpdate();   // below: where the touch-guard strips go
+
 // Window helpers: snap a dragged window onto one screen, send to the other screen, and rescue windows when a screen is unplugged.
+extern std::atomic<uint64_t> g_lastClaimAt; extern std::atomic<long long> g_lastClaimPt;
 namespace {
 RECT VisibleRect(HWND h) { RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r); return r; }
 int W(const RECT& r) { return r.right - r.left; } int H(const RECT& r) { return r.bottom - r.top; }
@@ -79,7 +82,14 @@ bool DropSpot(const RECT& r, const RECT& startRect, const RECT& startWork, const
     } else if (snap && spills) res = FitInside(r, targetWork); else return false;
     return !EqualRect(&res, &r);
 }
-std::map<HWND, HWND> g_guards;   // bar window -> its guard strip. Belongs to the guard thread (GuardThread): nothing else reads or changes it
+std::map<std::pair<HWND, int>, HWND> g_guards;   // (bar window, piece) -> its guard strip. Belongs to the guard thread (GuardThread): nothing else reads or changes it
+// Apps that take a finger NEAR their bottom edge for a resize (they answer Windows' touch hit test themselves): Chrome and every Chromium/Electron app (Claude,
+// VS Code, Spotify...), and the modern Windows app frames. Over these the strip stays full height, exactly as before. Others are asked (GuardNeed).
+bool TouchEdgeClass(const ws& c) { return c.rfind(L"Chrome_WidgetWin_", 0) == 0 || c == L"ApplicationFrameWindow" || c == L"Windows.UI.Core.CoreWindow" || c == L"WinUIDesktopWin32WindowClass"; }
+std::mutex g_learnMu; std::set<ws> g_learned;   // under g_learnMu: classes a finger still resized although they were asked and said "no edge here": always guarded from then on
+bool LearnedClass(const ws& c) { std::lock_guard<std::mutex> l(g_learnMu); return g_learned.count(c) != 0; }
+std::atomic<bool> g_guardSoon{false};
+void GuardsSoon() { if (!g_guardSoon.exchange(true)) UiPost([] { g_guardSoon = false; GuardsUpdate(); }); }   // any thread: place the strips again now, not on the next half-second tick
 std::atomic<HWND> g_anyGuard{nullptr};   // one live guard strip, for the move/size hook's log and the self-test (they run on other threads and must not touch g_guards)
 // Why the strips get made afresh (GuardRenew): 0 = no need. Set from any thread, acted on by the guard thread.
 enum GuardWhy { kGuardKeep = 0, kGuardSlipped, kGuardScreens, kGuardSettled, kGuardRoutine, kGuardWoke, kGuardTest };
@@ -90,7 +100,7 @@ void CALLBACK OnLocation(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG child, DWO
     if (obj != OBJID_WINDOW || child != 0 || !h || GetAncestor(h, GA_ROOT) != h) return;
     if (!IsZoomed(h) || IsIconic(h) || !IsAppWindow(h)) { g_maxMon.erase(h); g_maxMoved.erase(h); return; }
     HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); uint64_t now = Now();
-    auto [it, fresh] = g_maxMon.try_emplace(h, m); if (!fresh && it->second != m) { it->second = m; g_maxMoved[h] = now; }
+    auto [it, fresh] = g_maxMon.try_emplace(h, m); if (fresh) GuardsSoon(); if (!fresh && it->second != m) { it->second = m; g_maxMoved[h] = now; }   // newly maximized: its strip goes up at once
     auto mv = g_maxMoved.find(h); if (mv == g_maxMoved.end()) return;
     if (now - mv->second > 2000) { g_maxMoved.erase(mv); return; }
     MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(m, &mi)) return;
@@ -149,6 +159,13 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
                     Log(L"  windows at %d,%d, top first:%s", (int)dp.x, (int)dp.y, z.c_str());
                 }
             }
+            {   // DeskBar's own state, which a restart resets and nothing outside can see (2026-11-27: a restart stopped a burst that an Explorer restart did not)
+                RECT cl{}; GetClipCursor(&cl); long long cp = g_lastClaimPt.load(); GUITHREADINFO gi{sizeof gi}; GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gi);
+                Log(L"  DeskBar state: cursor clip %d,%d,%d,%d; a DeskBar window last claimed a finger %llu ms ago at %d,%d; app thread capture %s, moving/sizing %d",
+                    (int)cl.left, (int)cl.top, (int)cl.right, (int)cl.bottom, GetTickCount64() - g_lastClaimAt.load(), (int)(cp >> 32), (int)(int32_t)(cp & 0xFFFFFFFF),
+                    gi.hwndCapture ? ClassOf(gi.hwndCapture).c_str() : L"none", (int)((gi.flags & GUI_INMOVESIZE) != 0));
+            }
+            if (touch && !TouchEdgeClass(ClassOf(h))) { ws c = ClassOf(h); bool added; { std::lock_guard<std::mutex> l(g_learnMu); added = g_learned.insert(c).second; } if (added) { Log(L"touch guard: %s took a finger for a resize although it said it has no edge there, always guarded from now on", c.c_str()); GuardsSoon(); } }
             g_guardRenew = kGuardSlipped;   // the strip was there and still missed it: make it afresh, the way restarting DeskBar did (the bug came back after reboots and went away on a restart)
             if (!bar) bar = WindowFromPoint(p); SendKeys({VK_ESCAPE}); DWORD pid = 0; if (bar) GetWindowThreadProcessId(bar, &pid);
             if (pid == GetCurrentProcessId() && ClassOf(bar) == kWndClass) { POINT c = p; ScreenToClient(bar, &c); if (c.y < 1) c.y = 1; LPARAM lp = MAKELPARAM(c.x, c.y); Sleep(50); PostMessageW(bar, WM_LBUTTONDOWN, MK_LBUTTON, lp); Sleep(60); PostMessageW(bar, WM_LBUTTONUP, 0, lp); }
@@ -221,7 +238,9 @@ void SizeWatchThread() {
     if (!hk) Log(L"move/size watcher: hook not set (%lu)", GetLastError());
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); } if (hk) UnhookWinEvent(hk);
 }
+void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { GuardsSoon(); }   // another app in front: the strips follow it at once (they depend on which app sits on the bar)
 void SnapperThread() {
+    HWINEVENTHOOK hf = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnForeground, 0, 0, WINEVENT_OUTOFCONTEXT); (void)hf;
     SeedMaximized(); HWINEVENTHOOK hl = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, OnLocation, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS); (void)hl;
     HWINEVENTHOOK hs = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnShow, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); } UnhookWinEvent(hs);
@@ -385,7 +404,7 @@ LRESULT CALLBACK GuardProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 // message and waiting for the answer; a window whose thread is busy is not waited for, and the finger goes to the next candidate: the maximized app's bottom edge.
 // On the bar's UI thread the strips answered only between drawing, icon loading and panel work, which is busiest right after sign-in (the bug came back after every
 // reboot) and at random moments later. Here they always answer at once. The UI thread only says where they go (GuardsUpdate); this thread makes and moves them.
-struct GuardWant { HWND bar; RECT r; };
+struct GuardWant { HWND bar; RECT r; int piece = 0; };   // piece: a bar can have a few strips side by side (only over the apps that need one)
 std::mutex g_guardMu; std::vector<GuardWant> g_guardWant;   // under g_guardMu: where the strips should be, from the UI thread
 std::atomic<DWORD> g_guardTid{0};
 const UINT WM_GUARD_SYNC = WM_APP + 0x47;
@@ -401,14 +420,14 @@ void GuardApply() {   // guard thread only
             if (n) Log(L"touch guard: %d strip(s) made afresh (%s)", n, GuardWhyText(why));
         }   // else: a finger is down or just was, try again on the next sync (every 500 ms)
     }
-    std::set<HWND> live;
+    std::set<std::pair<HWND, int>> live;
     for (auto& gw : want) {
-        HWND& g = g_guards[gw.bar]; if (g && !IsWindow(g)) { Log(L"touch guard: a strip was gone, made again"); g = nullptr; }
+        HWND& g = g_guards[{gw.bar, gw.piece}]; if (g && !IsWindow(g)) { Log(L"touch guard: a strip was gone, made again"); g = nullptr; }
         if (!g) { g = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, L"DB3.Guard", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!g) { Log(L"touch guard: strip not created (%lu)", GetLastError()); continue; }
             SetLayeredWindowAttributes(g, 0, 1, LWA_ALPHA); SetWindowLongPtrW(g, GWLP_USERDATA, (LONG_PTR)gw.bar);   // alpha 1: invisible, but still hit
             if (!RegisterTouchHitTestingWindow(g, TOUCH_HIT_TESTING_CLIENT)) Log(L"guard strip: touch hit testing not registered (%lu)", GetLastError()); }
-        SetWindowPos(g, HWND_TOPMOST, gw.r.left, gw.r.top, W(gw.r), H(gw.r), SWP_NOACTIVATE | SWP_SHOWWINDOW); live.insert(gw.bar);
+        SetWindowPos(g, HWND_TOPMOST, gw.r.left, gw.r.top, W(gw.r), H(gw.r), SWP_NOACTIVATE | SWP_SHOWWINDOW); live.insert({gw.bar, gw.piece});
     }
     for (auto it = g_guards.begin(); it != g_guards.end();) { if (!live.count(it->first)) { if (it->second) DestroyWindow(it->second); it = g_guards.erase(it); } else ++it; }
     HWND any = nullptr; for (auto& kv : g_guards) if (kv.second) { any = kv.second; break; } g_anyGuard = any;
@@ -433,14 +452,78 @@ static void GuardsSet(std::vector<GuardWant> want) {   // UI thread
     { std::lock_guard<std::mutex> l(g_guardMu); g_guardWant = std::move(want); }
     GuardPost();
 }
+// ---- where the strips go: only over apps whose bottom edge a finger could grab ----
+// The strip used to run the full width of the bar, 22 px tall at 100% (44 at 200%), over WHATEVER app sat on the bar. Every finger on it went to the bar, so the
+// bottom of any app was dead to touch there: DeskDrawer's status row is 30 px and its "Update" link sits in the middle of it, under the strip. (The mouse also lost
+// it for 1.5 s after any finger, the "clicks right after a finger" rule.) Now the strip sits only where the app on the bar needs it:
+//  - Chromium/Electron apps and modern Windows app frames (they take a finger NEAR their edge themselves; that was the resize bug): full height, as before;
+//  - any other app is asked what it calls the rows just above the bar (WM_NCHITTEST). Rows it calls a resize edge get a strip of that height plus 4 px for a finger;
+//    an app with no edge there (a maximized DeskDrawer, Notepad...) gets no strip at all, so taps and clicks reach it untouched;
+//  - an app that doesn't answer in time, or a class a finger still resized (g_learned), gets the full strip: when in doubt, guard.
+// The strips are invisible, so placing, resizing or removing them never shows. They follow the app in front at once (OnForeground, a window newly maximized).
+struct GuardSpan { int l, r, h; HWND w; };   // across the bar: from l to r, the strip height the window w needs there (0 = none)
+// Top window first, each with its span across the strip's bottom row: what is left uncovered by the windows above goes to the next one. Pieces needing a strip come back,
+// left to right, neighbours of the same window joined.
+std::vector<GuardSpan> GuardPieces(int L, int R, const std::vector<GuardSpan>& tops) {
+    std::vector<std::pair<int, int>> open{{L, R}}; std::vector<GuardSpan> out;
+    for (auto& t : tops) {
+        std::vector<std::pair<int, int>> next;
+        for (auto [a, b] : open) {
+            int l = std::max(a, t.l), r = std::min(b, t.r); if (l >= r) { next.push_back({a, b}); continue; }
+            if (t.h > 0) out.push_back({l, r, t.h, t.w});
+            if (a < l) next.push_back({a, l}); if (r < b) next.push_back({r, b});
+        }
+        open.swap(next); if (open.empty()) break;
+    }
+    std::sort(out.begin(), out.end(), [](const GuardSpan& a, const GuardSpan& b) { return a.l < b.l; });
+    std::vector<GuardSpan> joined; for (auto& p : out) { if (!joined.empty() && joined.back().r == p.l && joined.back().w == p.w && joined.back().h == p.h) joined.back().r = p.r; else joined.push_back(p); }
+    return joined;
+}
+bool IsSizingHit(LRESULT ht) { return IsBottomResizeHit(ht) || ht == HTLEFT || ht == HTRIGHT || ht == HTBORDER; }
+// How tall the app's resize edge is just above the bar, counted up from the bar's top row while it keeps saying "edge" (rows = that height, 0 = no edge there).
+int EdgeRowsFrom(const std::vector<LRESULT>& answersFromBottom, int step) { int n = 0; for (LRESULT a : answersFromBottom) { if (!IsSizingHit(a)) break; n += step; } return n; }
+int StripHeight(int edgeRows, int band, int finger) { return edgeRows <= 0 ? 0 : std::min(band, edgeRows + finger); }
+struct NeedMemo { RECT r; int h; uint64_t at; };
+std::map<HWND, NeedMemo> g_needMemo;   // UI thread: an app's answer, kept while it doesn't move (3 s at most)
+static int GuardNeed(HWND w, int x, int barTop, int band, UINT dpi, const RECT& mon) {   // UI thread: the strip height window w needs at column x (0 = none)
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid); if (pid == GetCurrentProcessId()) return 0;   // DeskBar's own popups take fingers themselves (ClaimTouch)
+    ws c = ClassOf(w); if (c == L"Progman" || c == L"WorkerW") return 0;   // the desktop: nothing to resize
+    RECT v = VisibleRect(w); if (CoversMonitor(v, mon)) return 0;   // full-screen video or game: left alone, as before
+    if (TouchEdgeClass(c) || LearnedClass(c) || IsHungAppWindow(w)) return band;
+    uint64_t now = GetTickCount64(); auto it = g_needMemo.find(w); if (it != g_needMemo.end() && EqualRect(&it->second.r, &v) && now - it->second.at < 3000) return it->second.h;
+    const int step = 2; std::vector<LRESULT> ans;
+    for (int y = barTop - 1; y >= barTop - band; y -= step) {
+        DWORD_PTR ht = 0; if (!SendMessageTimeoutW(w, WM_NCHITTEST, 0, MAKELPARAM(x, y), SMTO_ABORTIFHUNG, 20, &ht)) return band;   // no answer in time: guard
+        ans.push_back((LRESULT)ht); if (!IsSizingHit((LRESULT)ht)) break;
+    }
+    int h = StripHeight(EdgeRowsFrom(ans, step), band, MulDiv(4, (int)dpi, 96));
+    if (g_needMemo.size() > 64) std::erase_if(g_needMemo, [](auto& kv) { return !IsWindow(kv.first); });
+    g_needMemo[w] = {v, h, now}; return h;
+}
 void GuardsUpdate() {   // UI thread: where the strips should be; the guard thread does the rest
+    static std::map<HWND, ws> said;   // per bar, the last layout put in the log (it is logged only when it changes)
     std::vector<GuardWant> want;
     for (Bar* b : AllBars()) {
         HWND bar = b->hwnd; RECT br; if (!bar || !IsWindowVisible(bar) || !GetWindowRect(bar, &br)) continue;
         MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mi) || br.bottom < mi.rcMonitor.bottom - 2) continue;   // a bar at the bottom of its screen only
         HWND fg = GetForegroundWindow(); RECT fr; if (fg && fg != bar && GetWindowRect(fg, &fr) && CoversMonitor(fr, mi.rcMonitor) && ClassOf(fg) != kWndClass && ClassOf(fg) != L"Progman" && ClassOf(fg) != L"WorkerW") continue;   // full-screen video or game: leave it alone
-        int band = EdgeBandPx(GetDpiForWindow(bar), 14);
-        want.push_back({bar, GuardStripRect(br, band)});
+        UINT dpi = GetDpiForWindow(bar); int band = EdgeBandPx(dpi, 14); RECT strip = GuardStripRect(br, band); int y = br.top - 1;
+        std::vector<GuardSpan> tops;   // the windows over the strip's bottom row, top first
+        for (HWND w = GetTopWindow(nullptr); w && tops.size() < 24; w = GetWindow(w, GW_HWNDNEXT)) {
+            RECT r; int cl = 0; if (!IsWindowVisible(w) || !GetWindowRect(w, &r) || y < r.top || y >= r.bottom || r.right <= strip.left || r.left >= strip.right) continue;
+            if ((GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TRANSPARENT) || (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cl, sizeof cl)) && cl) || ClassOf(w) == L"DB3.Guard") continue;
+            RECT v = VisibleRect(w); int l = std::max(v.left, strip.left), rr = std::min(v.right, strip.right); if (l >= rr) continue;
+            tops.push_back({l, rr, GuardNeed(w, (l + rr) / 2, br.top, band, dpi, mi.rcMonitor), w});
+            if (ClassOf(w) == L"Progman" || ClassOf(w) == L"WorkerW") break;   // the desktop: nothing below it matters
+        }
+        auto pieces = GuardPieces(strip.left, strip.right, tops);
+        ws log; int i = 0;
+        for (auto& p : pieces) {
+            want.push_back({bar, {p.l, br.top - p.h, p.r, br.top}, i++});
+            DWORD pid = 0; GetWindowThreadProcessId(p.w, &pid); log += Fmt(L" [%s %s, %d-%d, %d px]", FileNameOf(ExePathOfPid(pid)).c_str(), ClassOf(p.w).c_str(), p.l, p.r, p.h);
+        }
+        if (log.empty()) log = L" none (no app edge to guard there)";
+        if (said[bar] != log) { said[bar] = log; Log(L"touch guard strips on the bar at %d,%d:%s", (int)br.left, (int)br.top, log.c_str()); }
     }
     GuardsSet(std::move(want));
 }
@@ -534,6 +617,18 @@ bool WinMoveMoreSelfTest(ws& detail) {
     { bool ok = true; int last = 0; for (UINT d : {96u, 120u, 144u, 168u, 192u, 240u}) { int frame = GetSystemMetricsForDpi(SM_CXSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d), g = EdgeBandPx(d, 14); ok = ok && g >= frame + 14 && g >= last; last = g; }
       r.push_back({L"guard covers the resize band at 100-250%", ok}); }
     r.push_back({L"guard strip sits on the bar", is(GuardStripRect(bar, 44), 0, 1780, 2880, 1824)});
+    {   // where the strips go: only over apps that need one (GuardPieces), as tall as their edge
+        HWND chrome = (HWND)1, drawer = (HWND)2, plain = (HWND)3, desk = (HWND)4;
+        auto one = [&](const std::vector<GuardSpan>& v, int l, int rr, int h, HWND w) { return v.size() == 1 && v[0].l == l && v[0].r == rr && v[0].h == h && v[0].w == w; };
+        r.push_back({L"strip over a maximized Chrome", one(GuardPieces(0, 2880, {{0, 2880, 44, chrome}}), 0, 2880, 44, chrome)});
+        r.push_back({L"no strip over a maximized DeskDrawer", GuardPieces(0, 2880, {{0, 2880, 0, drawer}, {0, 2880, 44, chrome}}).empty()});
+        auto mid = GuardPieces(0, 2880, {{1000, 1800, 0, plain}, {0, 2880, 44, chrome}});
+        r.push_back({L"a window over Chrome cuts the strip", mid.size() == 2 && mid[0].l == 0 && mid[0].r == 1000 && mid[1].l == 1800 && mid[1].r == 2880 && mid[0].h == 44});
+        r.push_back({L"desktop stops the search", GuardPieces(0, 2880, {{0, 2880, 0, desk}, {0, 2880, 44, chrome}}).empty() && GuardPieces(0, 2880, {}).empty()});
+        r.push_back({L"Chromium and app frames always guarded", TouchEdgeClass(L"Chrome_WidgetWin_1") && TouchEdgeClass(L"ApplicationFrameWindow") && !TouchEdgeClass(L"HwndWrapper[DeskDrawer.exe;;1]") && !TouchEdgeClass(L"Notepad")});
+        r.push_back({L"edge height from the app's answers", EdgeRowsFrom({HTCLIENT}, 2) == 0 && EdgeRowsFrom({HTBOTTOM, HTBOTTOM, HTBOTTOM, HTCLIENT}, 2) == 6 && EdgeRowsFrom({HTCAPTION}, 2) == 0});
+        r.push_back({L"strip height", StripHeight(0, 44, 8) == 0 && StripHeight(6, 44, 8) == 14 && StripHeight(40, 44, 8) == 44});
+    }
     r.push_back({L"bottom resize codes", IsBottomResizeHit(HTBOTTOM) && IsBottomResizeHit(HTBOTTOMLEFT) && IsBottomResizeHit(HTBOTTOMRIGHT) && !IsBottomResizeHit(HTCLIENT) && !IsBottomResizeHit(HTTOP)});
     r.push_back({L"mouse passes through", !GuardClaims(false, false, false, false, 5000)});
     r.push_back({L"finger is claimed", GuardClaims(false, false, true, false, 5000) && GuardClaims(true, false, false, false, 5000) && GuardClaims(false, true, false, false, 5000)});

@@ -69,8 +69,9 @@ POINT TouchPointInside(const RECT& r, POINT p) {
     if (r.right <= r.left || r.bottom <= r.top) return p;
     return {std::clamp(p.x, r.left, r.right - 1), std::clamp(p.y, r.top, r.bottom - 1)};
 }
+std::atomic<uint64_t> g_lastClaimAt{0}; std::atomic<long long> g_lastClaimPt{0};   // the last finger any DeskBar window claimed, for the touch-resize log
 LRESULT ClaimTouch(HWND h, LPARAM l) {
-    auto* in = (const TOUCH_HIT_TESTING_INPUT*)l; TOUCH_HIT_TESTING_PROXIMITY_EVALUATION ev{}; ev.score = 0; ev.adjustedPoint = in->point;
+    auto* in = (const TOUCH_HIT_TESTING_INPUT*)l; g_lastClaimAt = GetTickCount64(); g_lastClaimPt = ((long long)in->point.x << 32) | (unsigned)in->point.y; TOUCH_HIT_TESTING_PROXIMITY_EVALUATION ev{}; ev.score = 0; ev.adjustedPoint = in->point;
     RECT r; if (GetWindowRect(h, &r)) ev.adjustedPoint = TouchPointInside(r, in->point);
     return PackTouchHitTestingProximityEvaluation(in, &ev);
 }
