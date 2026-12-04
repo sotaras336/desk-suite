@@ -413,10 +413,10 @@ struct BtPage : PageBase {
             SectionLabel(content, L"Paired");
             for (auto& d : paired) {
                 BtDev dev = d; auto it = status.find(d.id); bool busy = it != status.end();
-                auto* c = ClickCard(content, [this, dev] { Connect(dev); }); auto* row = MkBox(c, Lay::H); row->gap = 12;
+                auto* c = ClickCard(content, [this, dev] { if (!status.count(dev.id)) { selected = selected == dev.id ? ws() : dev.id; Render(devs); } }); auto* row = MkBox(c, Lay::H); row->gap = 12;   // only the Connect button connects: a stray tap or sideways swipe on the row used to
                 Bubble(row, BtGlyph(d.name), SolidB(K::White, K::CardHover), Col(K::White), 32);
                 auto* nm = MkBox(row, Lay::V); nm->star = 1; nm->va = Al::Center; MkLabel(nm, d.name, FText(13)); MkLabel(nm, busy ? Show(it->second) : ws(L"Not connected"), FText(11.5f), Col(busy ? K::Accent : K::White, busy ? 255 : K::Dim));
-                if (!busy) { auto* b = MiniPill(row, L"Connect", 0xE702, true, [this, dev] { Connect(dev); }); b->va = Al::Center; b->ha = Al::End; }   // an actual button: the whole row also works, but nothing said so
+                if (!busy) { auto* b = MiniPill(row, L"Connect", 0xE702, true, [this, dev] { Connect(dev); }); b->va = Al::Center; b->ha = Al::End; }
                 if (!busy) { auto* more = IconBtn(row, 0xE712, 30, 12, [this, dev] { selected = selected == dev.id ? ws() : dev.id; Render(devs); }); more->bg = Brush{}; more->va = Al::Center; more->tip = L"More"; }
                 if (!busy && selected == d.id) { auto* r2 = MkBox(c, Lay::H); r2->gap = 6; r2->margin = Thick(44, 10, 0, 0); MiniPill(r2, L"Forget", 0xE74D, false, [this, dev] { Forget(dev); }); MiniPill(r2, L"Settings", 0xE713, false, [] { CloseAnd(L"ms-settings:bluetooth"); }); }
             }

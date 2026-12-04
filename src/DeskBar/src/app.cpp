@@ -104,7 +104,7 @@ int RunTaskbar(bool real) {
             else std::thread([] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); auto v = WindowsTaskbarPins(); CoUninitialize(); UiPost([v] { if (S.taskbarPins.empty()) S.taskbarPins = v; S.pinsImported = true; SaveSettingsSoon(); BarsSync(); }); }).detach();
         }
         if (real || GetEnvironmentVariableW(L"DESK_UPDATE_BASE", nullptr, 0)) UpdateStart();   // a dev copy never asks GitHub (unless a test points it at a local server)
-        if (real) std::thread([] { Sleep(60000); EnsureSignInTask(); }).detach();   // sign-in is crowded: look after the first minute
+        if (real) std::thread([] { Sleep(60000); EnsureSignInTask(); EdgeSwipeOnUpdate(); }).detach();   // sign-in is crowded: look after the first minute
         Boot(L"services started");
     });
     if (g_clickX >= 0) UiOnce(1000, [] { if (AllBars().empty()) return; HWND h = AllBars()[0]->hwnd; LPARAM lp = MAKELPARAM(g_clickX, g_clickY); SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp); Sleep(80); SendMessageW(h, WM_LBUTTONUP, 0, lp); });   // debug: --click x,y (device px) on the first bar
@@ -163,6 +163,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         LogInit(false); return RunSelfTest(val(L"--selftest"));
     }
     if (!val(L"--signintest").empty()) { LogInit(false); return SignInTest(val(L"--signintest")); }
+    if (!val(L"--edgeswipe").empty()) { ws v = val(L"--edgeswipe"); LogInit(false); return v == L"off" || v == L"on" ? EdgeSwipeSet(v == L"off") : 2; }   // run elevated by the installer / uninstaller
     if (has(L"--uninstall")) return RunUninstall();
     if (has(L"--install") || [] { wchar_t m[MAX_PATH]; GetModuleFileNameW(nullptr, m, MAX_PATH); return ContainsI(FileNameOf(m), L"setup"); }()) return RunInstall();
     return RunTaskbar(has(L"--run"));

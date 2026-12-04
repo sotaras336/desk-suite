@@ -66,7 +66,8 @@ static int ServiceToggle(const ws& hexAddr, bool connect) {
             if (connect) { BluetoothSetServiceState(radio, &di, &kSink, BLUETOOTH_SERVICE_DISABLE); BluetoothSetServiceState(radio, &di, &kHandsFree, BLUETOOTH_SERVICE_DISABLE); }   // off then on: Windows opens a fresh link
             DWORD flag = connect ? BLUETOOTH_SERVICE_ENABLE : BLUETOOTH_SERVICE_DISABLE;
             DWORD r1 = BluetoothSetServiceState(radio, &di, &kSink, flag), r2 = BluetoothSetServiceState(radio, &di, &kHandsFree, flag);
-            if (r1 == ERROR_SUCCESS || r2 == ERROR_SUCCESS) result = 0; else Log(L"BtAudio service toggle %lu / %lu", r1, r2);
+            if (r1 == ERROR_SUCCESS || r2 == ERROR_SUCCESS) result = 0;
+            else { Log(L"BtAudio service toggle %lu / %lu", r1, r2); if (r1 == ERROR_SERVICE_DOES_NOT_EXIST && r2 == ERROR_SERVICE_DOES_NOT_EXIST) result = 1; }   // neither audio service: a phone, mouse or pen, not a failed connect
         }
         CloseHandle(radio);
     } while (BluetoothFindNextRadio(find, &radio));
@@ -75,5 +76,5 @@ static int ServiceToggle(const ws& hexAddr, bool connect) {
 void BtConnectAudio(const ws& id, bool connect, std::function<void(int)> cb) {
     ws addr = BtAddressFromId(id);
     if (addr.empty()) { UiPost([cb] { cb(1); }); return; }
-    std::thread([addr, connect, cb] { CoInitializeEx(nullptr, COINIT_MULTITHREADED); int r = Send(addr, connect ? 0 : 1); if (r != 0) r = ServiceToggle(addr, connect); UiPost([cb, r] { cb(r); }); }).detach();
+    std::thread([addr, connect, cb] { CoInitializeEx(nullptr, COINIT_MULTITHREADED); int r = Send(addr, connect ? 0 : 1); if (r != 0) r = ServiceToggle(addr, connect); Log(L"bt %s asked: result %d", connect ? L"connect" : L"disconnect", r); UiPost([cb, r] { cb(r); }); }).detach();
 }

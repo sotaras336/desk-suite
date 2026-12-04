@@ -114,10 +114,90 @@ ws SignInTaskState() {
     ws s = g_runOut; while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n' || s.back() == L' ')) s.pop_back(); return s;
 }
 
+// Windows' own edge swipes: with the taskbar hidden, a finger swiped up from the bottom edge opens Windows' Start before any app sees it (recorded
+// 2026-11-27: no press ever reached DeskBar). The only switch is the machine policy HKLM\...\EdgeUI AllowEdgeSwipe=0 (HKCU\Software\Policies is
+// SYSTEM-owned, read-only for the user), so DeskBar asks for admin ONCE to set it and puts the old state back on uninstall.
+// What was there before is kept next to it as DeskBarPrevAllowEdgeSwipe (0xFFFFFFFF = there was no value).
+namespace {
+const wchar_t* kEdgeKey = L"SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI";
+const wchar_t* kEdgeMarker = L"DeskBarPrevAllowEdgeSwipe";
+const DWORD kEdgeAbsent = 0xFFFFFFFF;
+struct EdgeState { bool hasVal = false; DWORD val = 0; bool hasMarker = false; DWORD marker = 0; };
+// The pure decision: what the key should hold after "--edgeswipe off|on" (self-tested)
+EdgeState EdgeNext(EdgeState s, bool off) {
+    if (off) {
+        if (!s.hasMarker && !(s.hasVal && s.val == 0)) { s.hasMarker = true; s.marker = s.hasVal ? s.val : kEdgeAbsent; }   // already 0 without a marker: someone else's choice, nothing to undo later
+        s.hasVal = true; s.val = 0;
+    } else if (s.hasMarker) {
+        s.hasVal = s.marker != kEdgeAbsent; s.val = s.hasVal ? s.marker : 0; s.hasMarker = false;
+    }
+    return s;
+}
+bool RegDword(HKEY k, const wchar_t* name, DWORD& v) { DWORD t = 0, n = sizeof v; return RegQueryValueExW(k, name, nullptr, &t, (BYTE*)&v, &n) == 0 && t == REG_DWORD; }
+EdgeState EdgeRead() {
+    EdgeState s; HKEY k; if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kEdgeKey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != 0) return s;
+    s.hasVal = RegDword(k, L"AllowEdgeSwipe", s.val); s.hasMarker = RegDword(k, kEdgeMarker, s.marker); RegCloseKey(k); return s;
+}
+const wchar_t* kAskKey = L"Software\\DeskBar3"; const wchar_t* kAskVal = L"EdgeSwipeAsked";
+bool EdgeAsked() { DWORD v = 0, n = sizeof v; return RegGetValueW(HKEY_CURRENT_USER, kAskKey, kAskVal, RRF_RT_REG_DWORD, nullptr, &v, &n) == 0 && v; }
+bool EdgeNeedsAsk() { EdgeState s = EdgeRead(); return !EdgeAsked() && !(s.hasVal && s.val == 0); }
+// Runs this exe elevated with "--edgeswipe off|on"; a cancelled UAC prompt or a failure is logged and never stops install / uninstall / the bar
+void EdgeSwipeAsk(bool off) {
+    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+    SHELLEXECUTEINFOW e{sizeof e}; e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC; e.lpVerb = L"runas"; e.lpFile = self; e.lpParameters = off ? L"--edgeswipe off" : L"--edgeswipe on"; e.nShow = SW_HIDE;
+    DWORD code = (DWORD)-1;
+    if (ShellExecuteExW(&e)) { if (e.hProcess) { WaitForSingleObject(e.hProcess, 20000); GetExitCodeProcess(e.hProcess, &code); CloseHandle(e.hProcess); } }
+    else code = GetLastError();   // ERROR_CANCELLED (1223) = the user said no
+    Log(L"edge swipes %s: asked for admin, result %lu%s", off ? L"off" : L"on", code, code == ERROR_CANCELLED ? L" (cancelled by the user)" : L"");
+    IL(L"edge swipes %s: result %lu", off ? L"off" : L"on", code);
+    if (off) { DWORD one = 1; RegSetKeyValueW(HKEY_CURRENT_USER, kAskKey, kAskVal, REG_DWORD, &one, sizeof one); }   // asked once: never again, whatever the answer
+}
+}
+
+// "--edgeswipe off|on", run elevated by EdgeSwipeAsk: touches only AllowEdgeSwipe and its marker. 0 = done.
+int EdgeSwipeSet(bool off) {
+    HKEY k; LSTATUS rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, kEdgeKey, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &k, nullptr);
+    if (rc != 0) { Log(L"edge swipes %s: cannot open the policy key (%ld)", off ? L"off" : L"on", rc); return 1; }
+    EdgeState a = EdgeRead(), b = EdgeNext(a, off); LSTATUS w = 0;
+    if (b.hasVal && (!a.hasVal || a.val != b.val)) w |= RegSetValueExW(k, L"AllowEdgeSwipe", 0, REG_DWORD, (const BYTE*)&b.val, sizeof b.val);
+    if (!b.hasVal && a.hasVal) w |= RegDeleteValueW(k, L"AllowEdgeSwipe");
+    if (b.hasMarker && !a.hasMarker) w |= RegSetValueExW(k, kEdgeMarker, 0, REG_DWORD, (const BYTE*)&b.marker, sizeof b.marker);
+    if (!b.hasMarker && a.hasMarker) w |= RegDeleteValueW(k, kEdgeMarker);
+    DWORD subs = 1, vals = 1; RegQueryInfoKeyW(k, nullptr, nullptr, nullptr, &subs, nullptr, nullptr, &vals, nullptr, nullptr, nullptr, nullptr); RegCloseKey(k);
+    if (!subs && !vals) RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kEdgeKey, KEY_WOW64_64KEY, 0);   // ours alone and now empty
+    Log(L"edge swipes %s: AllowEdgeSwipe %s -> %s, marker %s -> %s, write %ld", off ? L"off" : L"on",
+        a.hasVal ? Fmt(L"%lu", a.val).c_str() : L"absent", b.hasVal ? Fmt(L"%lu", b.val).c_str() : L"absent",
+        a.hasMarker ? Fmt(L"%lX", a.marker).c_str() : L"none", b.hasMarker ? Fmt(L"%lX", b.marker).c_str() : L"none", w);
+    return w == 0 ? 0 : 1;
+}
+
+// Existing users who update: once, from the installed copy a minute after start (never a dev or test copy)
+void EdgeSwipeOnUpdate() {
+    wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (!EqI(self, InstallDir() + L"\\DeskBar.exe") || GetEnvironmentVariableW(L"DB3_DATA", nullptr, 0) || !EdgeNeedsAsk()) return;
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); EdgeSwipeAsk(true); CoUninitialize();
+}
+
+bool EdgeSwipeSelfTest(ws& detail) {
+    auto st = [](bool hv, DWORD v, bool hm, DWORD m) { EdgeState s; s.hasVal = hv; s.val = v; s.hasMarker = hm; s.marker = m; return s; };
+    auto same = [](EdgeState a, EdgeState b) { return a.hasVal == b.hasVal && (!a.hasVal || a.val == b.val) && a.hasMarker == b.hasMarker && (!a.hasMarker || a.marker == b.marker); };
+    EdgeState absent = st(false, 0, false, 0), one = st(true, 1, false, 0), zero = st(true, 0, false, 0);
+    bool ok = true; auto t = [&](const wchar_t* n, bool c) { if (!c) { ok = false; detail += n; detail += L" "; } };
+    t(L"absent-off", same(EdgeNext(absent, true), st(true, 0, true, kEdgeAbsent)));
+    t(L"absent-roundtrip", same(EdgeNext(EdgeNext(absent, true), false), absent));
+    t(L"one-roundtrip", same(EdgeNext(EdgeNext(one, true), false), one));
+    t(L"zero-kept", same(EdgeNext(EdgeNext(zero, true), false), zero));   // set by someone else: uninstall leaves it
+    t(L"off-twice", same(EdgeNext(EdgeNext(one, true), true), EdgeNext(one, true)));   // a second "off" keeps the first marker
+    t(L"on-without-marker", same(EdgeNext(one, false), one));
+    return ok;
+}
+
 int RunInstall() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); LogInit(false);
     bool yes = wcsstr(GetCommandLineW(), L"--yes") != nullptr;   // already confirmed by the user: no dialogs
-    if (!yes && MessageBoxW(nullptr, Fmt(L"Install DeskBar%s?\n\nIt replaces the Windows taskbar, Start menu and Quick Settings for your account.\nDeskBar2, if installed, is switched off (its sign-in task is disabled, not deleted).\nYou can remove DeskBar any time from Start > DeskBar > Uninstall DeskBar.", kEdition).c_str(), L"DeskBar", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) return 0;
+    bool askEdge = !yes && EdgeNeedsAsk();   // a silent (--yes) install never pops UAC: the installed bar asks once a minute after it starts
+    if (!yes && MessageBoxW(nullptr, Fmt(L"Install DeskBar%s?\n\nIt replaces the Windows taskbar, Start menu and Quick Settings for your account.\nDeskBar2, if installed, is switched off (its sign-in task is disabled, not deleted).\nYou can remove DeskBar any time from Start > DeskBar > Uninstall DeskBar.%s", kEdition,
+        askEdge ? L"\n\nWindows will ask once for permission to turn off its edge swipes, so swiping up opens DeskBar's Start." : L"").c_str(), L"DeskBar", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) return 0;
     wchar_t self[MAX_PATH]; GetModuleFileNameW(nullptr, self, MAX_PATH); ws dir = InstallDir(), exe = dir + L"\\DeskBar.exe";
 #ifndef PINK
     {   // the previous generation (DeskBar2) would fight us for the taskbar: switch its sign-in task off and stop it. Undo: schtasks /Change /TN DeskBar2 /ENABLE
@@ -150,6 +230,7 @@ int RunInstall() {
     SHCreateDirectoryExW(nullptr, StartMenuDir().c_str(), nullptr);
     MakeShortcut(StartMenuDir() + L"\\DeskBar.lnk", exe, L"--supervise", L"Start DeskBar"); MakeShortcut(StartMenuDir() + L"\\Uninstall DeskBar.lnk", exe, L"--uninstall", L"Remove DeskBar");
     IL(L"task create rc=%lu out=%s", rc, g_runOut.c_str());
+    if (askEdge) EdgeSwipeAsk(true);   // files and shortcuts are in place; before the bar starts, so its own once-check finds it asked
     if (rc == 0) { DWORD r2 = Run(Ps(L"Start-ScheduledTask -TaskName '" N_TASK L"'")); IL(L"task run rc=%lu out=%s", r2, g_runOut.c_str()); if (r2 != 0) rc = r2; }
     if (rc != 0) { DWORD r3 = Run(L"\"" + exe + L"\" --supervise", false); IL(L"direct start rc=%lu err=%s", r3, g_runOut.c_str()); }
     Sleep(4000); IL(L"DeskBar processes running from the install dir: %d", CountAt(dir));
@@ -161,6 +242,8 @@ int RunUninstall() {
     ws dir = InstallDir(); Run(Ps(L"Stop-ScheduledTask -TaskName '" N_TASK L"'")); KillOthersAt(dir); Sleep(700);
     Explorer::Restore(); Sleep(400);
     Run(Ps(L"Unregister-ScheduledTask -TaskName '" N_TASK L"' -Confirm:$false")); { HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_WRITE, &k) == 0) { RegDeleteValueW(k, L"DeskBar"); RegCloseKey(k); } }
+    if (EdgeRead().hasMarker) EdgeSwipeAsk(false);   // only when DeskBar was the one that turned them off
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kAskKey, kAskVal);
     ws sm = StartMenuDir(); DeleteFileW((sm + L"\\DeskBar.lnk").c_str()); DeleteFileW((sm + L"\\Uninstall DeskBar.lnk").c_str()); RemoveDirectoryW(sm.c_str());
     Run(L"cmd.exe /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + DirOf(dir) + L"\"", false);   // the folder goes once this process has ended
     MessageBoxW(nullptr, L"DeskBar was removed.", L"DeskBar", MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); return 0;
