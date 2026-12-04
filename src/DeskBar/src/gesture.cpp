@@ -81,8 +81,22 @@ void OnInput(HRAWINPUT h) {
         });
     }
 }
+// Probe (trackpad lag): how late touchpad reports reach this thread, how many arrive per second and how long handling takes. Logs only; changes nothing.
+struct PadProbe { uint64_t winStart = 0; unsigned n = 0; DWORD maxLate = 0; DWORD maxBusy = 0; uint64_t lastSlow = 0; };
+PadProbe g_probe;
 LRESULT CALLBACK GestureProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_INPUT) { OnInput((HRAWINPUT)l); }   // fall through: DefWindowProc frees the input
+    if (m == WM_INPUT) {   // fall through: DefWindowProc frees the input
+        DWORD late = GetTickCount() - (DWORD)GetMessageTime(); LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+        OnInput((HRAWINPUT)l);
+        QueryPerformanceCounter(&b); DWORD busy = (DWORD)((b.QuadPart - a.QuadPart) * 1000 / f.QuadPart);
+        uint64_t now = GetTickCount64(); PadProbe& p = g_probe; if (!p.winStart) p.winStart = now;
+        p.n++; p.maxLate = (std::max)(p.maxLate, late); p.maxBusy = (std::max)(p.maxBusy, busy);
+        if ((late > 40 || busy > 20) && now - p.lastSlow > 2000) { p.lastSlow = now; Log(L"padprobe: SLOW report, reached DeskBar %lu ms late, handled in %lu ms", late, busy); }
+        if (now - p.winStart >= 30000) {
+            if (p.maxLate > 20 || p.maxBusy > 5) Log(L"padprobe: last 30 s: %u reports (%u/s), worst lateness %lu ms, worst handling %lu ms", p.n, p.n / 30, p.maxLate, p.maxBusy);
+            p.winStart = now; p.n = 0; p.maxLate = 0; p.maxBusy = 0;
+        }
+    }
     return DefWindowProcW(h, m, w, l);
 }
 }
