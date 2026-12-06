@@ -199,23 +199,58 @@ void SpawnScan() {
 
 // ---------------------------------------------------------------- what is new since the last scan
 // The full scan runs every few hours, so a file you saved a minute ago was not in the list and search could not find it. Windows tells us about every
-// file created or renamed under your own folders (and on other drives), and those names are kept here, in memory, until a scan that started after them
-// has them too. Only names that APPEAR are kept: something deleted or moved away is dropped by the existence check every result goes through anyway.
+// file created or renamed on every drive, and those names are kept here (and saved, so a restart of the bar keeps them) until a scan that started after
+// them has them too. Only names that APPEAR are kept: something deleted or moved away is dropped by the existence check every result goes through anyway.
 struct Fresh { ws path; std::string name, dirs; bool dir; uint64_t t; };   // name and dirs folded, as the index has them
-std::vector<Fresh> g_fresh; std::mutex g_fmu;
+std::vector<Fresh> g_fresh; std::mutex g_fmu; bool g_freshDirty = false;
 bool FreshSkip(const ws& p) {   // churn nobody searches for: app data, temp and build output (the index has them all anyway, from the next scan)
     ws l = Lower(p);
     for (const wchar_t* s : {L"\\appdata\\", L"\\$recycle.bin", L"\\system volume information", L"\\node_modules\\", L"\\.git\\", L"\\__pycache__\\", L"\\windows\\", L"\\programdata\\", L"\\program files"})
         if (l.find(s) != ws::npos) return true;
     ws n = FileNameOf(l); return n.empty() || n[0] == L'~' || n.ends_with(L".tmp") || n.ends_with(L".crdownload") || n.ends_with(L".part") || n.ends_with(L".partial");
 }
-void FreshAdd(const ws& path) {
-    if (FreshSkip(path)) return;
-    DWORD a = GetFileAttributesW(path.c_str()); if (a == INVALID_FILE_ATTRIBUTES) return;
-    ws n = FileNameOf(path), d = DirOf(path); Fresh f{path, FoldName(n.c_str(), n.size()), FoldName(d.c_str(), d.size()), (a & FILE_ATTRIBUTE_DIRECTORY) != 0, Now()};
+void FreshKeep(const ws& path, bool dir, uint64_t t) {
+    ws n = FileNameOf(path), d = DirOf(path); Fresh f{path, FoldName(n.c_str(), n.size()), FoldName(d.c_str(), d.size()), dir, t};
     std::lock_guard<std::mutex> l(g_fmu);
     std::erase_if(g_fresh, [&](const Fresh& x) { return EqI(x.path, path); });
     g_fresh.push_back(std::move(f)); if (g_fresh.size() > 20000) g_fresh.erase(g_fresh.begin(), g_fresh.begin() + 5000);   // a huge unzip: keep the newest
+    g_freshDirty = true;
+}
+bool IsLink(const ws& path) {   // links loop and list things twice; cloud folders are reparse points too, and fine
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileExW(path.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0); if (h == INVALID_HANDLE_VALUE) return true; FindClose(h);
+    return (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);
+}
+// A folder that is moved or renamed into place is announced alone, never what is inside it: that is read here.
+void FreshAdd(const ws& path) {
+    if (FreshSkip(path)) return;
+    DWORD a = GetFileAttributesW(path.c_str()); if (a == INVALID_FILE_ATTRIBUTES) return;
+    FreshKeep(path, (a & FILE_ATTRIBUTE_DIRECTORY) != 0, Now());
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY) || IsLink(path)) return;
+    std::vector<ws> stack{path}; int left = 5000;   // shortcut: a bigger folder moved in is complete only after the next scan
+    while (!stack.empty() && left > 0) {
+        ws dir = std::move(stack.back()); stack.pop_back(); WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH); if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            ws p = dir + L"\\" + fd.cFileName; if (FreshSkip(p)) continue;
+            bool d = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0; FreshKeep(p, d, Now()); left--;
+            bool link = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);   // links loop
+            if (d && !link) stack.push_back(p);
+        } while (left > 0 && FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+}
+ws FreshFile() { return DataPath(L"freshfiles.txt"); }
+void FreshSave() {   // one path per line; only when something changed
+    std::string out; { std::lock_guard<std::mutex> l(g_fmu); if (!g_freshDirty) return; g_freshDirty = false; for (auto& f : g_fresh) out += Narrow(f.path) + "\n"; }
+    WriteAtomic(FreshFile(), out);
+}
+void FreshLoad() {   // what was new when the bar last ran; time 0, so the first scan that finishes takes over
+    std::string in; if (!ReadAll(FreshFile(), in)) return;
+    for (size_t a = 0, b; (b = in.find('\n', a)) != std::string::npos; a = b + 1) {
+        ws p = Widen(in.substr(a, b - a)); DWORD at = p.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(p.c_str());
+        if (at != INVALID_FILE_ATTRIBUTES) FreshKeep(p, (at & FILE_ATTRIBUTE_DIRECTORY) != 0, 0);
+    }
 }
 void WatchRoot(ws root) {
     HANDLE h = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
@@ -224,7 +259,7 @@ void WatchRoot(ws root) {
     for (;;) {
         DWORD got = 0;
         if (!ReadDirectoryChangesW(h, buf.data(), (DWORD)buf.size(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, &got, nullptr, nullptr)) { Log(L"file index: stopped watching %s (%lu)", root.c_str(), GetLastError()); break; }
-        if (!got) continue;   // too many at once and Windows dropped them: the next scan has them
+        if (!got) { Log(L"file index: too many changes at once under %s, some wait for the next scan", root.c_str()); continue; }   // Windows dropped them
         for (auto* e = (FILE_NOTIFY_INFORMATION*)buf.data();; e = (FILE_NOTIFY_INFORMATION*)((BYTE*)e + e->NextEntryOffset)) {
             if (e->Action == FILE_ACTION_ADDED || e->Action == FILE_ACTION_RENAMED_NEW_NAME) FreshAdd(root + ws(e->FileName, e->FileNameLength / sizeof(wchar_t)));
             if (!e->NextEntryOffset) break;
@@ -232,15 +267,13 @@ void WatchRoot(ws root) {
     }
     CloseHandle(h);
 }
-// Your profile folder, and every other fixed or removable drive; the rest of the system drive (Windows, Program Files) changes all the time and holds nothing
-// you would look for by a name you just gave it.
+// Every fixed or removable drive, whole (projects live in C:\ too); what changes all the time there (Windows, Program Files, app data) is left out by FreshSkip.
 void FreshStart() {
-    ws sys = Lower(KnownFolder(FOLDERID_Windows).substr(0, 3)); std::vector<ws> roots{KnownFolder(FOLDERID_Profile)};
-    for (auto& r : Roots()) if (Lower(r.substr(0, 3)) != sys) roots.push_back(r);
-    for (auto& r : roots) if (!r.empty()) std::thread([r] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); WatchRoot(r); }).detach();
+    FreshLoad();
+    for (auto& r : Roots()) std::thread([r] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); WatchRoot(r); }).detach();
 }
 void FreshPrune() {   // a scan that started at g_scanStart has everything older than that
-    uint64_t s = g_scanStart; if (!s) return; std::lock_guard<std::mutex> l(g_fmu); std::erase_if(g_fresh, [&](const Fresh& f) { return f.t < s; });
+    uint64_t s = g_scanStart; if (!s) return; std::lock_guard<std::mutex> l(g_fmu); if (std::erase_if(g_fresh, [&](const Fresh& f) { return f.t < s; })) g_freshDirty = true;
 }
 
 // ---------------------------------------------------------------- searching
@@ -384,6 +417,7 @@ void FileIndexStart() {
     // Once, in the background: prove the saved list sound (it reads the whole offset table) and let it go again, so a later Start or search maps it at once.
     std::thread([] { Sleep(10000); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); LoadNewest(); DropIfIdle(0); }).detach();
     UiTimer(60000, [] { DropIfIdle(kIdleMs); });
+    std::thread([] { for (;;) { Sleep(5000); FreshSave(); } }).detach();
     bool fresh = false; auto files = IndexFiles();
     if (!files.empty()) { WIN32_FILE_ATTRIBUTE_DATA fa{}; if (GetFileAttributesExW((IndexDir() + L"\\" + files[0]).c_str(), GetFileExInfoStandard, &fa)) { FILETIME n; GetSystemTimeAsFileTime(&n); ULARGE_INTEGER a, b; a.LowPart = n.dwLowDateTime; a.HighPart = n.dwHighDateTime; b.LowPart = fa.ftLastWriteTime.dwLowDateTime; b.HighPart = fa.ftLastWriteTime.dwHighDateTime; fresh = (a.QuadPart - b.QuadPart) < 6ull * 3600 * 10000000; } }
     // The scan reads the whole disk: it runs as a low-priority process, only when the saved list is old (or there is none yet), and rarely.
@@ -451,7 +485,8 @@ bool FileIndexSelfTest(ws& detail) {
 
 // A real scan of a small folder, saved and mapped exactly as a rescan does it: the path that crashed the bar after every rescan. Everything is indexed now
 // (a .dll, a hidden system file); only the Recycle Bin / System Volume Information folders are left out.
-// A file made in a watched folder is found by search within a second, long before any scan; one in AppData is not kept; a deleted one goes.
+// A file made in a watched folder is found by search within a second, long before any scan, and so is what is inside a folder moved there; it is still
+// found after a restart of the bar; one in AppData is not kept; a deleted one goes.
 bool FreshSelfTest(ws& detail) {
     ws root = KnownFolder(FOLDERID_Profile) + Fmt(L"\\db3-selftest-fresh-%lu", GetCurrentProcessId()); CreateDirectoryW(root.c_str(), nullptr);
     std::thread([root] { WatchRoot(root); }).detach(); Sleep(300);   // the watch has to be in place before the file appears
@@ -459,8 +494,12 @@ bool FreshSelfTest(ws& detail) {
     int ms = 0; bool found = false;
     for (; ms < 3000 && !found; ms += 50) { Sleep(50); for (auto& f : FreshFind("zqxv notes")) if (EqI(f.first, file)) found = true; }
     bool skipped = FreshSkip(KnownFolder(FOLDERID_LocalAppData) + L"\\x\\new.txt") && FreshSkip(root + L"\\report.docx.crdownload") && !FreshSkip(file);
-    DeleteFileW(file.c_str()); RemoveDirectoryW(root.c_str());
-    detail = Fmt(L"found after %d ms: %d, app data and downloads in progress left out: %d", ms, (int)found, (int)skipped); return found && skipped;
+    wchar_t tp[MAX_PATH]; GetTempPathW(MAX_PATH, tp); ws away = ws(tp) + Fmt(L"db3-selftest-move-%lu", GetCurrentProcessId()), in = root + L"\\moved";   // temp is in AppData: unseen until moved
+    CreateDirectoryW(away.c_str(), nullptr); h = CreateFileW((away + L"\\qwvx inside.txt").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    bool moved = false; if (MoveFileW(away.c_str(), in.c_str())) for (int i = 0; i < 60 && !moved; i++) { Sleep(50); moved = !FreshFind("qwvx inside").empty(); }
+    FreshSave(); { std::lock_guard<std::mutex> l(g_fmu); g_fresh.clear(); } FreshLoad(); bool kept = !FreshFind("zqxv notes").empty() && !FreshFind("qwvx inside").empty();
+    DeleteFileW(file.c_str()); DeleteFileW((in + L"\\qwvx inside.txt").c_str()); RemoveDirectoryW(in.c_str()); RemoveDirectoryW(root.c_str());
+    detail = Fmt(L"found after %d ms: %d, inside a moved folder: %d, kept over a restart: %d, app data and downloads in progress left out: %d", ms, (int)found, (int)moved, (int)kept, (int)skipped); return found && moved && kept && skipped;
 }
 // The bar lets go of the list after idle minutes, but never under a search that still reads it, and a list already proven sound maps again without the long check.
 bool FileIndexIdleSelfTest(ws& detail) {

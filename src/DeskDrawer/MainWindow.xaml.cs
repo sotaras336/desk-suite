@@ -58,7 +58,7 @@ public partial class MainWindow : Window
         if (App.Background && _pick == null) { ShowActivated = false; _maxAfterWarmUp = WindowState == WindowState.Maximized; WindowState = WindowState.Normal; ContentRendered += WarmedUp; }   // WPF refuses a maximised window that doesn't take the focus
         StateChanged += (_, _) => { if (_pick != null && WindowState == WindowState.Minimized) { WindowState = WindowState.Normal; return; } OnStateChanged(); };   // something outside minimised a picker anyway: never leave it as a strip
         Loaded += (_, _) => { if (App.SnapshotFile == null && App.UiTest == null && _pick == null) ScreenFit.Apply(this); };   // sized above from the MAIN screen: keep it inside the screen it actually opened on
-        DpiChanged += (_, _) => RequestThumbs();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
+        DpiChanged += (_, _) => ThumbsSoon();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
         MouseMove += (_, _) => MaxBtn.Tag = null;   // back in the client area: no longer over the (hit-test) maximise button
         List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)); };
         Closing += (_, e) => { if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } };
@@ -337,7 +337,7 @@ public partial class MainWindow : Window
         if (_tab.Entries != null)
         {
             if (!_tab.IconsRequested) { _tab.IconsRequested = true; IconCache.Request(_tab.Entries); }
-            RequestThumbs();
+            ThumbsSoon();
             if (_tab.SelectAfterLoad.Count > 0)
             {
                 List.SelectedItems.Clear(); FileEntry? first = null;
@@ -534,7 +534,7 @@ public partial class MainWindow : Window
     };
 
     /// Details = the columns; List = small icons in columns that scroll sideways; Tiles = picture + name, type, size; Icons = thumbnails of any size.
-    private void SetViewMode(string mode, int iconSize = 0)
+    private void SetViewMode(string mode, int iconSize = 0, bool zooming = false)
     {
         if (mode is not ("Details" or "List" or "Tiles" or "Icons")) mode = "Details";
         _viewMode = mode; if (iconSize > 0) _iconSize = iconSize;
@@ -549,26 +549,28 @@ public partial class MainWindow : Window
             List.ItemTemplate = (DataTemplate)FindResource(mode switch { "List" => "ListTpl", "Tiles" => "TileTpl", _ => "IconTpl" });
         }
         Resources["IconPx"] = (double)_iconSize; Resources["IconCellW"] = (double)Math.Max(_iconSize + 30, 92);
-        RequestThumbs();
+        Resources["CellW"] = mode == "List" ? 270.0 : mode == "Tiles" ? 310.0 : (double)Math.Max(_iconSize + 30, 92) + 20; Resources["CellH"] = mode == "List" ? 34.0 : mode == "Tiles" ? 76.0 : _iconSize + 66.0;   // the equal cells of the virtual wrap panel
+        ThumbsSoon();   // after the new layout exists: while zooming the pictures already there are just scaled; sharper ones are fetched once the zooming stops
     }
 
     private void RequestThumbs()
     {
         if (_tab?.Entries == null || _viewMode is "Details" or "List") return;
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; int want = _viewMode == "Tiles" ? 48 : _iconSize;
-        // Only what is on screen and a screen or two around it: every photo of a 900-photo folder at once held ~130 MB of pictures nobody was looking at.
-        var shown = List.Items.OfType<FileEntry>().ToList(); int n = shown.Count; int first = 0, page = 60;
-        if (FindScroll(List) is { ExtentHeight: > 0 } sv) { first = (int)(sv.VerticalOffset / sv.ExtentHeight * n); page = Math.Max(20, (int)Math.Ceiling(sv.ViewportHeight / sv.ExtentHeight * n)); }
-        int from = Math.Max(0, first - page), to = Math.Min(n, first + 2 * page);
-        var keep = new HashSet<FileEntry>(shown.Skip(Math.Max(0, first - 3 * page)).Take(7 * page));
+        // Only what has a slot (the screen and two lines either side) and as much again around it: every photo of a 900-photo folder at once held ~130 MB of pictures nobody was looking at.
+        // (It used to guess the screen from the scroll bar; right after a view switch that guess said "everything" and asked for all 3,783 pictures, again and again.)
+        var shown = List.Items.OfType<FileEntry>().ToList(); int n = shown.Count;
+        if (n == 0 || FindDesc<VirtualWrapPanel>(List) is not { LastIndex: >= 0 } vp) return;
+        int first = vp.FirstIndex, count = vp.LastIndex - first + 1, from = Math.Max(0, first - count), to = Math.Min(n, vp.LastIndex + 1 + count);
+        var keep = new HashSet<FileEntry>(shown.Skip(Math.Max(0, first - 2 * count)).Take(5 * count));
         foreach (var e in _tab.Entries) if (!keep.Contains(e)) e.DropThumb();
         Thumbs.Request(shown.GetRange(from, to - from), Math.Min(256, (int)Math.Ceiling(want * dpi / 32.0) * 32), first - from);
     }
 
     private System.Windows.Threading.DispatcherTimer? _thumbScroll;
-    private void ThumbsAfterScroll(object s, ScrollChangedEventArgs e)
+    private void ThumbsAfterScroll(object s, ScrollChangedEventArgs e) { if (e.VerticalChange != 0 || e.HorizontalChange != 0) ThumbsSoon(); }
+    private void ThumbsSoon()
     {
-        if (e.VerticalChange == 0) return;
         _thumbScroll ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _thumbScroll.Tick -= ThumbScrollTick; _thumbScroll.Tick += ThumbScrollTick; _thumbScroll.Stop(); _thumbScroll.Start();
     }
@@ -580,7 +582,7 @@ public partial class MainWindow : Window
     {
         int step = _viewMode switch { "Details" => 0, "List" or "Tiles" => 1, _ => 2 + (Math.Clamp(_iconSize, 32, 256) - 32) / 16 };
         step = dir == 0 ? 0 : Math.Clamp(step + dir, 0, 2 + (256 - 32) / 16);
-        if (step == 0) SetViewMode("Details"); else if (step == 1) SetViewMode("List"); else SetViewMode("Icons", 32 + (step - 2) * 16);
+        if (step == 0) SetViewMode("Details"); else if (step == 1) SetViewMode("List"); else SetViewMode("Icons", 32 + (step - 2) * 16, zooming: true);
         Flash(step == 0 ? "Details" : step == 1 ? "List" : $"Icons · {_iconSize} px");
     }
 
@@ -591,9 +593,10 @@ public partial class MainWindow : Window
         _settings.Zoom = _zoom;
     }
 
+    private int _zoomAcc;
     private void List_Wheel(object s, MouseWheelEventArgs e)
     {
-        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) { Zoom(e.Delta > 0 ? 1 : -1); e.Handled = true; }
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) { _zoomAcc = Math.Sign(_zoomAcc) == Math.Sign(e.Delta) ? _zoomAcc + e.Delta : e.Delta; while (Math.Abs(_zoomAcc) >= 120) { Zoom(_zoomAcc > 0 ? 1 : -1); _zoomAcc -= 120 * Math.Sign(_zoomAcc); } e.Handled = true; }   // a touchpad pinch sends many small messages: a step per 120, like a wheel notch
         else if (_viewMode == "List" && FindScroll(List) is { } sv) { sv.ScrollToHorizontalOffset(sv.HorizontalOffset - e.Delta * Wheel.Speed); e.Handled = true; }   // the list view scrolls sideways, like File Explorer's
         else if (FindScroll(List) is { } vs && vs.ScrollableHeight > 0) { Wheel.Scroll(vs, e.Delta); e.Handled = true; }   // by the wheel's own movement, not a whole notch per touchpad message
     }

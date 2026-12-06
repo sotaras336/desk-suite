@@ -106,7 +106,13 @@ void TogglePanel(Panel p, Wnd* from, const char* page) {
     for (auto& o : g_fly) if (o && o.get() != f) o->Close();
     PreviewClose();
     HMONITOR m = nullptr;
-    if ((p == Panel::Start || (p == Panel::Clip && !from)) && !g_dev) { HWND fg = GetForegroundWindow(); if (fg && ClassOf(fg) != kWndClass) m =MonitorFromWindow(fg, MONITOR_DEFAULTTONULL); if (!m) { POINT c; GetCursorPos(&c); m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST); } }
+    if ((p == Panel::Start || (p == Panel::Clip && !from)) && !g_dev) {   // opened by a key or a gesture (not from a bar's own button): on the screen the mouse is on
+        // It used to follow the focused window first, so with the mouse on one screen and the last-used window on another, the Windows key opened Start on the screen
+        // you were not looking at (sot, 6 Dec). The pointer is where you are looking; the log line names both so a miss can be seen.
+        POINT c; GetCursorPos(&c); m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
+        HWND fg = GetForegroundWindow(); HMONITOR fm = fg && ClassOf(fg) != kWndClass ? MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) : nullptr;
+        if (fm && fm != m) Log(L"panel %d: opened on the mouse's screen (%p), not the focused window's (%p)", (int)p, (void*)m, (void*)fm);
+    }
     else m = from && from->hwnd ? MonitorFromWindow(from->hwnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     f->Open(m);
 }

@@ -336,6 +336,10 @@ void Bar::Tick() {
     if (fs != hiddenFs) { hiddenFs = fs; Log(L"bar %d: %s %s", idx, fs ? L"hidden by fullscreen window" : L"shown again, fullscreen window gone", who.c_str()); if (fs) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW); else SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); }
     if (!hiddenFs && !IsWindowVisible(hwnd)) { Log(L"bar %d was hidden without a reason (rotation / display change?), shown again", idx); ShowWindow(hwnd, SW_SHOWNOACTIVATE); EnsurePlaced(); }
     if (!hiddenFs && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) { Log(L"bar %d lost its topmost status, restored", idx); SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }   // an app window drawn over the bar (even just its shadow) means the bar dropped out of the topmost layer
+    // Windows can leave the bar flagged topmost yet stacked under a normal window (seen live 2026-12-06: maximized Claude above the bar, its bottom resize edge
+    // answering presses on the bar; only a restart cleared it before). Any visible non-topmost window above the bar = re-assert.
+    if (!hiddenFs) for (HWND a = GetWindow(hwnd, GW_HWNDPREV); a; a = GetWindow(a, GW_HWNDPREV))
+        if (IsWindowVisible(a) && !(GetWindowLongPtrW(a, GWL_EXSTYLE) & WS_EX_TOPMOST)) { wchar_t cls[64] = L""; GetClassNameW(a, cls, 64); Log(L"bar %d was stacked under a normal window (%s), put back on top", idx, cls); SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); break; }
     if (!hiddenFs && (Now() - created < 6000 || (Now() / 250) % 4 == 0)) EnsurePlaced();
 }
 LRESULT Bar::Proc(UINT m, WPARAM w, LPARAM l) {
@@ -434,8 +438,11 @@ void TaskbarUnpinApp(const ws& id) { std::erase_if(S.taskbarPins, [&](const ws& 
 // Non-main screens: Windows doesn't always keep the work area the appbar reserved, so set it ourselves (skipped while a full-screen app is up)
 void BarsWorkAreaUpkeep() {
     if (g_dev) return;
+    // A full-screen game on ANY screen: hands off every screen. Windows drops the other screen's work area while one is up (log 2026-12-06, Fortnite)
+    // and each forced reset below made Explorer pop its taskbar up on that screen every 15 s, and broadcast a settings change into the game.
+    for (auto& b : g_bars) if (b->hiddenFs) return;
     for (auto& b : g_bars) {
-        if (b->hiddenFs) continue; MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(b->hmon, &mi)) continue;   // that screen is gone (the bars rebuild on the next tick): an empty rectangle here would be handed to Windows as the work area
+        MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(b->hmon, &mi)) continue;   // that screen is gone (the bars rebuild on the next tick): an empty rectangle here would be handed to Windows as the work area
         RECT want = BarWorkAreaOn(mi.rcMonitor, b->scale);
         if (b->hmon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)) {   // main screen = the PRIMARY one (where Explorer's taskbar lives), not the leftmost: docked, the Surface sits left of the LG and the forced SPI route below made Explorer pop its taskbar up every ~6 s on the LG. Re-claim the strip through the appbar protocol, not SPI_SETWORKAREA. Without the strip, maximized windows run under the bar.
             static int miss = 0; static uint64_t lastForce = 0;

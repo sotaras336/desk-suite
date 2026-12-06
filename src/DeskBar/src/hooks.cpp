@@ -22,6 +22,17 @@ bool Down(int vk) { return GetAsyncKeyState(vk) & 0x8000; }
 LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     if (code < 0) return CallNextHookEx(g_kb, code, w, l);
     auto* k = (KBDLLHOOKSTRUCT*)l;
+    // F11 in a GLFW game (Minecraft Java): its own full screen makes the monitor go dark ~0.2 s each way (measured on the LG 2026-12-03, no mode change;
+    // borderless never did). So F11 there becomes DeskMode's Ctrl+Alt+F borderless switch, and the game never sees it.
+    // shortcut: matches GLFW windows only; add other game window classes here if they blink the same way.
+    if (k->vkCode == VK_F11 && k->dwExtraInfo != kTag && S.dmF11Borderless && !Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT)) {
+        static bool f11Held = false; wchar_t cls[16] = {};
+        if (!f11Held && GetClassNameW(GetForegroundWindow(), cls, 16) && !wcscmp(cls, L"GLFW30")) {
+            if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { f11Held = true; SendTagged({{VK_CONTROL, false}, {VK_MENU, false}, {'F', false}, {'F', true}, {VK_MENU, true}, {VK_CONTROL, true}}); }
+            return 1;
+        }
+        if (f11Held) { if (w == WM_KEYUP || w == WM_SYSKEYUP) f11Held = false; return 1; }   // key repeats and the release of an F11 we took
+    }
     bool clipKey = S.clipHistory && S.clipWinV;   // Win+V opens DeskBar's clipboard history (clipboard.cpp)
     if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey)) return CallNextHookEx(g_kb, code, w, l);
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN, up = w == WM_KEYUP || w == WM_SYSKEYUP; UINT vk = k->vkCode;
@@ -106,6 +117,11 @@ void Jump(const RECT& from, const RECT& to, Edge e, POINT p) {
     else { double f = (p.x - from.left) / (double)std::max(1L, from.right - from.left - 1); nx = to.left + (int)lround(std::clamp(f, 0.0, 1.0) * (to.right - to.left - 1)); ny = e == Edge::Bottom ? to.top + 1 : to.bottom - 2; }
     std::lock_guard<std::mutex> l(g_mmu); RECT clip = to; ClipCursor(&clip); g_ourClip = clip; g_haveClip = true; SetCursorPos(nx, ny); g_lastHX = nx; g_lastHY = ny;
 }
+// The window in front fills this whole screen with no title bar (a game, a full-screen video): the cursor must not leave it.
+bool FullscreenFront(const RECT& mon) {
+    HWND h = GetForegroundWindow(); RECT r; if (!h || !GetWindowRect(h, &r) || (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+    return r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+}
 // The bottom row of a screen, where the bar sits: pushing sideways there means aiming at a corner button, not leaving the screen.
 bool InBarRow(const RECT& mon, POINT p) {
     UINT dx = 96, dy = 96; GetDpiForMonitor(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dx, &dy);
@@ -127,6 +143,7 @@ void Process(POINT p, int dx, int dy, bool fromRaw) {
     if ((edge == Edge::Left || edge == Edge::Right) && InBarRow(cur, p)) edge = Edge::None;   // the bar's corners (Show desktop, Start) must stay clickable
     if (edge == Edge::None) { if (now - g_lastPush > 200) g_pressure = 0; return; }
     int ni = Neighbour(ci, edge); if (ni < 0) { g_pressure = 0; return; }
+    if (FullscreenFront(cur)) { g_pressure = 0; return; }   // a game filling this screen: the cursor stays on it (it used to be pushed over to the other screen mid-game)
     if (edge != g_pushEdge || now - g_lastPush > 250) { g_pressure = 0; g_pushStart = now; }
     g_pushEdge = edge; g_lastPush = now; g_pressure += amount;
     double counts; uint64_t ms; switch (S.edgeResistance) { case 0: counts = 0; ms = 0; break; case 1: counts = 14; ms = 60; break; case 3: counts = 90; ms = 320; break; default: counts = 38; ms = 150; }

@@ -258,7 +258,7 @@ static void ApplySettings(const Json& j) {
         if (auto p = j.Find(k)) if (p->t == Json::Num) *v = (int)p->n;
     S.dmMaxSaverOff = BoolOf(j.Find(L"DmMaxSaverOff"), true); S.dmEasySaverOn = BoolOf(j.Find(L"DmEasySaverOn"), true);
     S.snapOnRelease = BoolOf(j.Find(L"SnapOnRelease"), true); S.keepSizeRatio = BoolOf(j.Find(L"KeepSizeRatio"), true);
-    S.rescueWindows = BoolOf(j.Find(L"RescueWindows"), true); S.popupsFollowOwner = BoolOf(j.Find(L"PopupsFollowOwner"), true); S.dmAutoMax = BoolOf(j.Find(L"DmAutoMax"), true); S.dmRestore = BoolOf(j.Find(L"DmRestore"), true); S.dmGameLock = BoolOf(j.Find(L"DmGameLock"), true); S.dmButton = BoolOf(j.Find(L"DmButton"), true); S.showMedia = BoolOf(j.Find(L"ShowMedia"), true);
+    S.rescueWindows = BoolOf(j.Find(L"RescueWindows"), true); S.popupsFollowOwner = BoolOf(j.Find(L"PopupsFollowOwner"), true); S.dmAutoMax = BoolOf(j.Find(L"DmAutoMax"), true); S.dmRestore = BoolOf(j.Find(L"DmRestore"), true); S.dmGameLock = BoolOf(j.Find(L"DmGameLock"), true); S.dmF11Borderless = BoolOf(j.Find(L"DmF11Borderless"), true); S.dmButton = BoolOf(j.Find(L"DmButton"), true); S.showMedia = BoolOf(j.Find(L"ShowMedia"), true);
     S.showBatteryPercent = BoolOf(j.Find(L"ShowBatteryPercent"), true);
     S.hoverMagnify = BoolOf(j.Find(L"HoverMagnify"), false);
     S.clipHistory = BoolOf(j.Find(L"ClipHistory"), true); S.clipWinV = BoolOf(j.Find(L"ClipWinV"), true);
@@ -303,7 +303,7 @@ void SaveSettingsNow() {
     Json j = Json::O();
     j.Set(L"TaskbarPins", ListJ(S.taskbarPins)); j.Set(L"PinsImported", Json::B(S.pinsImported));
     j.Set(L"WinKeyOpensStart", Json::B(S.winKeyOpensStart)); j.Set(L"MouseBridge", Json::B(S.mouseBridge)); j.Set(L"EdgeResistance", Json::N(S.edgeResistance));
-    j.Set(L"SnapOnRelease", Json::B(S.snapOnRelease)); j.Set(L"KeepSizeRatio", Json::B(S.keepSizeRatio)); j.Set(L"RescueWindows", Json::B(S.rescueWindows)); j.Set(L"DmAutoMax", Json::B(S.dmAutoMax)); j.Set(L"DmRestore", Json::B(S.dmRestore)); j.Set(L"DmGameLock", Json::B(S.dmGameLock)); j.Set(L"DmButton", Json::B(S.dmButton)); j.Set(L"DmMaxLaptopHz", Json::N(S.dmMaxLaptopHz)); j.Set(L"DmMaxMonitorHz", Json::N(S.dmMaxMonitorHz)); j.Set(L"DmMaxMode", Json::N(S.dmMaxMode)); j.Set(L"DmEasyHz", Json::N(S.dmEasyHz)); j.Set(L"DmEasyMode", Json::N(S.dmEasyMode)); j.Set(L"DmMaxSaverOff", Json::B(S.dmMaxSaverOff)); j.Set(L"DmEasySaverOn", Json::B(S.dmEasySaverOn)); j.Set(L"PopupsFollowOwner", Json::B(S.popupsFollowOwner));
+    j.Set(L"SnapOnRelease", Json::B(S.snapOnRelease)); j.Set(L"KeepSizeRatio", Json::B(S.keepSizeRatio)); j.Set(L"RescueWindows", Json::B(S.rescueWindows)); j.Set(L"DmAutoMax", Json::B(S.dmAutoMax)); j.Set(L"DmRestore", Json::B(S.dmRestore)); j.Set(L"DmGameLock", Json::B(S.dmGameLock)); j.Set(L"DmF11Borderless", Json::B(S.dmF11Borderless)); j.Set(L"DmButton", Json::B(S.dmButton)); j.Set(L"DmMaxLaptopHz", Json::N(S.dmMaxLaptopHz)); j.Set(L"DmMaxMonitorHz", Json::N(S.dmMaxMonitorHz)); j.Set(L"DmMaxMode", Json::N(S.dmMaxMode)); j.Set(L"DmEasyHz", Json::N(S.dmEasyHz)); j.Set(L"DmEasyMode", Json::N(S.dmEasyMode)); j.Set(L"DmMaxSaverOff", Json::B(S.dmMaxSaverOff)); j.Set(L"DmEasySaverOn", Json::B(S.dmEasySaverOn)); j.Set(L"PopupsFollowOwner", Json::B(S.popupsFollowOwner));
     j.Set(L"ShowMedia", Json::B(S.showMedia)); j.Set(L"ShowBatteryPercent", Json::B(S.showBatteryPercent));
     j.Set(L"HoverMagnify", Json::B(S.hoverMagnify));
     j.Set(L"ClipHistory", Json::B(S.clipHistory)); j.Set(L"ClipWinV", Json::B(S.clipWinV));

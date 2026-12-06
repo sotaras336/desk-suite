@@ -249,7 +249,9 @@ void SnapperThread() {
 // ---- rescue: unplugging the LG brings its windows to the Surface at the same relative size; plugging it back puts them where they were ----
 struct Spot { ws screen; double fx, fy, fw, fh; bool max; };
 std::map<HWND, Spot> g_spots; std::map<HWND, std::pair<Spot, RECT>> g_displaced; std::set<ws> g_screens; ws g_sig; uint64_t g_changeAt = 0; bool g_changing = false;
-ws ScreenKey(const Mon& m) { return DisplayInfoFor(m.device).friendly + L"|" + Fmt(L"%dx%d", W(m.bounds), H(m.bounds)); }
+// A screen is "the same screen" by which monitor it is, never by its size: a full-screen game switching the LG to its own resolution (Fortnite: 1920x1080 -> 2560x1440,
+// log 2026-12-05 22:17) used to count as the LG unplugged, so the game was moved to the laptop, and switched the laptop's mode there too.
+ws ScreenKey(const Mon& m) { return DisplayInfoFor(m.device).friendly + L"|" + m.device; }
 std::set<ws> ScreenKeys() { std::set<ws> s; for (auto& m : Monitors()) s.insert(ScreenKey(m)); return s; }
 void Snapshot() {
     if (!S.rescueWindows) return; auto mons = Monitors(); if (mons.size() < 2) return; std::set<HWND> seen;
@@ -257,6 +259,7 @@ void Snapshot() {
     std::vector<HWND> all; EnumWindows([](HWND h, LPARAM p) -> BOOL { ((std::vector<HWND>*)p)->push_back(h); return TRUE; }, (LPARAM)&all);
     for (HWND h : all) {
         if (!IsAppWindow(h) || IsIconic(h)) continue; HMONITOR mh = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); const Mon* m = nullptr; for (auto& x : mons) if (x.h == mh) m = &x; if (!m) continue;
+        RECT wr; if ((GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) != WS_CAPTION && GetWindowRect(h, &wr) && CoversMonitor(wr, m->bounds)) { g_spots.erase(h); continue; }   // a full-screen game picks its own screen: never moved (Fortnite was carried to the laptop)
         bool mx = IsZoomed(h); RECT r = VisibleRect(h), w = m->work;
         g_spots[h] = {keys[mh], (r.left - w.left) / (double)W(w), (r.top - w.top) / (double)H(w), W(r) / (double)W(w), H(r) / (double)H(w), mx}; seen.insert(h);
     }

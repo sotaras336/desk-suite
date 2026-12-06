@@ -147,12 +147,16 @@ bool DeskModeAppRunning() {
 }
 
 // By itself (DeskMode's main job): a monitor and the charger connected -> Go max; one of them gone -> back to how the screens and power mode were before.
-namespace { bool g_docked = false, g_haveSnap = false; std::vector<std::pair<ws, int>> g_snapRates; int g_snapMode = -1; uint64_t g_lastCheck = 0; }
+namespace { bool g_docked = false, g_haveSnap = false; std::vector<std::pair<ws, int>> g_snapRates; int g_snapMode = -1; uint64_t g_lastCheck = 0; int g_steady = 0; }
 void DeskModeTick() {
     uint64_t now = Now(); if (now - g_lastCheck < 2000) return; g_lastCheck = now;
     if (!S.dmAutoMax && !S.dmRestore) return;
     auto scr = ScreenModes(); bool ext = std::any_of(scr.begin(), scr.end(), [](const ScreenMode& m) { return !m.internal; }), docked = ext && OnAc();
-    if (docked == g_docked) return;
+    if (docked == g_docked) { g_steady = 0; return; }
+    // Only once the new state has held for ~10 s: a game switching screen modes makes the LG drop out for a moment (log 2026-12-05 20:46, Fortnite), and acting
+    // on that blip ("back to how it was", then Go max when it returned) changed both screens' modes in the middle of the game.
+    if (++g_steady < 5) return;
+    g_steady = 0;
     if (DeskModeAppRunning()) { g_docked = docked; return; }
     if (S.dmGameLock) for (auto& m : Monitors()) if (IsFullscreenOn(m.bounds)) return;   // a full-screen game: leave the screens alone, look again later
     g_docked = docked;

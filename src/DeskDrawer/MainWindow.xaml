@@ -62,10 +62,12 @@
             </StackPanel>
         </DataTemplate>
 
-        <ItemsPanelTemplate x:Key="WrapH"><WrapPanel Orientation="Horizontal" Margin="6,6,0,0"/></ItemsPanelTemplate>
-        <ItemsPanelTemplate x:Key="WrapV"><WrapPanel Orientation="Vertical" Margin="6,6,0,0"/></ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="WrapH"><local:VirtualWrapPanel ItemWidth="{DynamicResource CellW}" ItemHeight="{DynamicResource CellH}"/></ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="WrapV"><local:VirtualWrapPanel Vertical="True" ItemWidth="{DynamicResource CellW}" ItemHeight="{DynamicResource CellH}"/></ItemsPanelTemplate>
         <sys:Double x:Key="IconPx" xmlns:sys="clr-namespace:System;assembly=mscorlib">96</sys:Double>
         <sys:Double x:Key="IconCellW" xmlns:sys="clr-namespace:System;assembly=mscorlib">124</sys:Double>
+        <sys:Double x:Key="CellW" xmlns:sys="clr-namespace:System;assembly=mscorlib">128</sys:Double>
+        <sys:Double x:Key="CellH" xmlns:sys="clr-namespace:System;assembly=mscorlib">160</sys:Double>
     </Window.Resources>
 
     <Grid x:Name="Root">

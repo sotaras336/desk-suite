@@ -2,6 +2,9 @@
 #include "search.h"
 #include <regex>
 #include <shlwapi.h>
+#include <unknwn.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.ApplicationModel.h>
 
 // ======================================================= scoring
 ws Norm(const ws& s) {
@@ -370,6 +373,30 @@ void CatalogRefresh(std::function<void()> onUpdated) {
         WriteAtomic(DataPath(L"apps.json"), arr.Dump(0)); Log(L"app catalog: %d apps", (int)v.size());
         UiPost([v, onUpdated] { g_apps = v; if (onUpdated) onUpdated(); });
         CoUninitialize();
+    }).detach();
+}
+
+// The list above is read at start; an app installed later used to appear only after the bar's next start. Windows says when to read it again: the Start
+// menu folders change for classic programs, the package catalogue speaks for Store apps. Installers write in bursts, so it waits for 1.5 quiet seconds.
+void CatalogWatch(std::function<void()> onUpdated) {
+    std::thread([onUpdated] {
+        winrt::init_apartment();
+        static HANDLE store = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        HANDLE h[3] = {store}; DWORD n = 1;
+        for (auto id : {FOLDERID_Programs, FOLDERID_CommonPrograms}) { HANDLE c = FindFirstChangeNotificationW(KnownFolder(id).c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE); if (c != INVALID_HANDLE_VALUE) h[n++] = c; }
+        winrt::Windows::ApplicationModel::PackageCatalog packages{nullptr};
+        try {
+            packages = winrt::Windows::ApplicationModel::PackageCatalog::OpenForCurrentUser();
+            auto done = [](auto&&, auto&& e) { if (e.IsComplete()) SetEvent(store); };
+            packages.PackageInstalling(done); packages.PackageUninstalling(done); packages.PackageUpdating(done);
+        } catch (...) { Log(L"app catalog: Windows will not say when Store apps change"); }
+        for (DWORD w = WaitForMultipleObjects(n, h, FALSE, INFINITE); w < n;) {
+            do { if (w) FindNextChangeNotification(h[w]); w = WaitForMultipleObjects(n, h, FALSE, 1500); } while (w < n);
+            for (DWORD later : {2500u, 6000u, (unsigned)INFINITE}) {   // Windows' own app list trails the files by a few seconds: read now, and twice more
+                UiPost([onUpdated] { CatalogRefresh(onUpdated); ProgramsLoadAsync(); });
+                w = WaitForMultipleObjects(n, h, FALSE, later); if (w < n) break;
+            }
+        }
     }).detach();
 }
 

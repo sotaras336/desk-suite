@@ -126,6 +126,7 @@ void PageDeskMode(View* col) {
     auto* c = Card(col, L"By itself");
     Row(c, 0xE945, L"Go max when docked", L"A monitor and the charger connected: every screen at its top rate, Best performance.", S.dmAutoMax, [](bool v) { S.dmAutoMax = v; });
     Row(c, 0xE7A7, L"Undo when undocked", L"Monitor or charger unplugged: the screens and power mode go back to how they were.", S.dmRestore, [](bool v) { S.dmRestore = v; });
+    Row(c, 0xE740, L"F11 goes borderless in games", L"Minecraft and other GLFW games fill the screen as a window: no blink on the monitor.", S.dmF11Borderless, [](bool v) { S.dmF11Borderless = v; });
     Row(c, 0xE7FC, L"Hands off during games", L"Nothing changes by itself while a full-screen game is up.", S.dmGameLock, [](bool v) { S.dmGameLock = v; });
     c = Card(col, L"Presets");
     LinkRow(c, 0xE713, L"Choose what Go max and Go easy do", L"The rate for each screen, the power mode, Energy saver.", [] {

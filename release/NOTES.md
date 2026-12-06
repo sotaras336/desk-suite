@@ -1,8 +1,16 @@
-## Desk 4.0.1
+## Desk 4.3
 
-A small update to Desk 4.0. Only DeskTune changed (DeskBar and DeskDrawer are the same files as 4.0).
+DeskBar and DeskDrawer changed (DeskTune is the same as before).
 
-- **DeskTune:** after "Unlock services", the window that runs as administrator only comes to the front when another DeskTune start asks. It no longer closes, or puts everything back, because a program without administrator rights asked it to. If you press "Put everything back" in Desk settings while that window is open, it comes to the front and you press Undo all yourself.
-- The Desk website now shows the 4.0 features, the right file sizes, the all-in-one `Desk-Setup.exe` and the bug report form.
+**DeskBar**
+- **Touch resize:** if Windows ever leaves the bar sitting under a normal window, the bar now notices and puts itself back on top. That was what made a finger on the bottom edge of a maximized window resize the window instead of tapping the bar.
+- **Full-screen games (Fortnite and friends):** DeskBar no longer fights a game that takes over a screen. It leaves the other screen's work area alone, so Windows' own taskbar stops popping up there every few seconds; it no longer carries the game to the other screen when the game changes the screen's resolution; Go max / Undo wait until a screen change has held for about 10 seconds, so a game's brief screen blip no longer changes both screens' modes; and the mouse stays on the game's screen instead of being pushed over to the other one.
+- **F11 in Minecraft (and other GLFW games):** F11 switches to a borderless window instead of real full screen, so the monitor does not go dark for a moment each way. Turn it off in Desk settings > DeskMode > "F11 goes borderless in games".
+- **Start and Win+V open on the screen the mouse is on**, not on the screen of the window you used last.
+- **Live search:** a new file, or a folder moved into place with everything inside it, is found by search straight away, and is still found after DeskBar restarts. A newly installed, updated or removed app shows up in search and Start within seconds, without restarting DeskBar.
 
-Everything else is as in [Desk 4.0](https://github.com/sotaras336/desk-suite/releases/tag/v4.0). Checksums are in `SHA256SUMS.txt`.
+**DeskDrawer**
+- Big photo folders zoom smoothly (Ctrl + wheel or pinch): only the pictures on screen are laid out, and sharper pictures load once you stop zooming.
+- Previews load faster and no longer get stuck on a plain file icon when Windows is busy or the file is an online-only OneDrive file.
+
+Checksums are in `SHA256SUMS.txt`.

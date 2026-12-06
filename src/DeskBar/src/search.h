@@ -20,6 +20,7 @@ ws ResolveCommand(const ws& cmd);
 struct CatApp { ws name, id; wchar_t Initial() const { return !name.empty() && iswalpha(name[0]) ? (wchar_t)towupper(name[0]) : L'#'; } };
 void CatalogLoad();                                 // from apps.json (fast)
 void CatalogRefresh(std::function<void()> onUpdated);   // re-read shell:AppsFolder on a worker
+void CatalogWatch(std::function<void()> onUpdated);     // and again whenever an app is installed, updated or removed
 const std::vector<CatApp>& CatalogApps();
 const CatApp* CatalogFindByName(const ws& name);
 const CatApp* CatalogFindById(const ws& id);

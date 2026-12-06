@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -19,10 +20,11 @@ public static class Thumbs
 
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
 
-    private const int SIIGBF_BIGGERSIZEOK = 0x1;
+    private const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_THUMBNAILONLY = 0x8;
+    private static readonly HashSet<string> Pictures = new() { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".dng" };
 
     /// Call from an STA thread. Returns null when the shell has nothing.
-    public static BitmapSource? Get(string path, int px)
+    public static BitmapSource? Get(string path, int px, int flags = SIIGBF_BIGGERSIZEOK)
     {
         try
         {
@@ -30,7 +32,7 @@ public static class Thumbs
             SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out var f);
             try
             {
-                if (f.GetImage(new SIZE { cx = px, cy = px }, SIIGBF_BIGGERSIZEOK, out var hbm) != 0 || hbm == IntPtr.Zero) return null;
+                if (f.GetImage(new SIZE { cx = px, cy = px }, flags, out var hbm) != 0 || hbm == IntPtr.Zero) return null;
                 try { var bs = Imaging.CreateBitmapSourceFromHBitmap(hbm, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); bs.Freeze(); return bs; }
                 finally { DeleteObject(hbm); }
             }
@@ -38,6 +40,9 @@ public static class Thumbs
         }
         catch { return null; }
     }
+
+    /// An online-only OneDrive file: Windows has no thumbnail for it unless OneDrive made one already, and asking again will not change that (and a video is never downloaded to make one).
+    private static bool CloudOnly(string path) { try { return ((int)File.GetAttributes(path) & 0x400000) != 0; } catch { return false; } }
 
     private static readonly Stack<(FileEntry E, int Px)> Queue = new();
     private static Thread[]? _workers;
@@ -64,7 +69,10 @@ public static class Thumbs
                     (FileEntry E, int Px) job;
                     lock (Queue) { while (Queue.Count == 0) Monitor.Wait(Queue); job = Queue.Pop(); }
                     if (job.E.ThumbPx >= job.Px) continue;
-                    var bs = Get(job.E.FullPath, job.Px); if (bs == null) continue;
+                    // A real thumbnail or nothing first: asked the plain way, Windows hands back the file-type icon whenever the thumbnail is not ready (busy, OneDrive file), and that icon was kept for good.
+                    var bs = Get(job.E.FullPath, job.Px, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY);
+                    if (bs == null && Pictures.Contains(job.E.Ext) && !CloudOnly(job.E.FullPath)) { Thread.Sleep(400); bs = Get(job.E.FullPath, job.Px, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY); }   // a picture should have one: once more
+                    bs ??= Get(job.E.FullPath, job.Px); if (bs == null) continue;   // no thumbnail (a folder, a document): the big icon
                     var e = job.E; int p = job.Px;
                     Application.Current?.Dispatcher.BeginInvoke(() => e.SetThumb(bs, p), System.Windows.Threading.DispatcherPriority.Background);
                 }
