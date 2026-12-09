@@ -33,7 +33,7 @@ public partial class MainWindow
         RunOp(() => move ? ShellOps.Move(src, dest, h) : ShellOps.Copy(src, dest, h, keepBothOnCollision: sameFolder), landed, dest, () =>
         {
             Flash($"{(move ? "Moved" : "Copied")} " + (src.Count == 1 ? "“" + Path.GetFileName(src[0].TrimEnd('\\')) + "”" : $"{src.Count:N0} items"));
-            if (fresh.Count == 0 || (!move && sameFolder)) return;   // "keep both" copies got new names we can't know
+            if (fresh.Count == 0 || (!move && sameFolder) || Mtp.Is(dest) || src.Any(Mtp.Is)) return;   // nothing on a phone can be undone from here   // "keep both" copies got new names we can't know
             string what = (fresh.Count == 1 ? Path.GetFileName(fresh[0].To) : $"{fresh.Count} items");
             if (move)
                 PushUndo("move of " + what, owner => fresh.Where(x => Exists(x.To) && !Exists(x.From)).GroupBy(x => Path.GetDirectoryName(x.From)!)

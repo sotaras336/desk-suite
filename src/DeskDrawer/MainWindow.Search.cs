@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void RunSearch(TabState tab, string path, bool showHidden, CancellationTokenSource cts, Action<List<FileEntry>, string?> done)
     {
-        var (root, q) = SearchParts(path); var m = new Matcher(q); bool everywhere = root == ThisPcTag; string scope = everywhere ? "this PC" : root;
+        var (root, q) = SearchParts(path); var m = new Matcher(q); bool everywhere = root == ThisPcTag; string scope = everywhere ? "this PC" : Mtp.Is(root) ? root[Mtp.Tag.Length..] : root;
         var list = new List<FileEntry>(); var pending = new ConcurrentQueue<FileEntry>(); var prog = new Progress { Where = root };
         var stop = tab.SearchStop = CancellationTokenSource.CreateLinkedTokenSource(cts.Token); var clock = Stopwatch.StartNew(); bool bound = false;
         tab.Glyph = ""; tab.ByRelevance = true; tab.Searching = true; tab.SearchTitle = $"Searching {scope} for “{q}”"; tab.SearchDetail = "Starting…";
@@ -75,6 +75,7 @@ public partial class MainWindow
                     }
                     finally { ix.Done(); }
                 }
+                else if (Mtp.Is(root)) { prog.How = "A phone answers slowly, so it is read folder by folder."; WalkPhone(root, m, pending, prog, stop); }
                 else
                 {
                     if (everywhere) prog.How = "DeskBar's list of files isn't there yet, so this looks through every disk itself and takes a while.";
@@ -134,6 +135,28 @@ public partial class MainWindow
             try { foreach (var sub in Directory.EnumerateDirectories(s, "*", opt)) if (!NeverLook(Path.GetFileName(sub)) && !IsLink(sub)) units.Add((sub, true, s)); } catch { }
         }
         Parallel.ForEach(units, new ParallelOptions { CancellationToken = stop.Token, MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) }, u => Scan(u.Dir, u.Recurse, u.Start, m, pending, prog, stop));
+    }
+
+    /// A phone's folders, one after the other (it can only answer one question at a time), top folders first.
+    private static void WalkPhone(string root, Matcher m, ConcurrentQueue<FileEntry> pending, Progress prog, CancellationTokenSource stop)
+    {
+        var todo = new Queue<string>(); todo.Enqueue(root); int rootLen = root.Length + 1;
+        while (todo.Count > 0)
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            string dir = todo.Dequeue(); prog.Where = dir[Mtp.Tag.Length..]; int depth = 1; foreach (char c in dir) if (c == '\\') depth++;
+            List<Mtp.Item> items; try { items = Mtp.Read(dir); } catch { continue; }   // a folder the phone will not open is skipped
+            Interlocked.Add(ref prog.Scanned, items.Count);
+            string within = dir.Length > rootLen ? dir[rootLen..] : "";
+            foreach (var it in items)
+            {
+                if (it.IsDir) todo.Enqueue(dir + "\\" + it.Name);
+                if (!m.IsMatch(it.Name, within)) continue;
+                var fe = new FileEntry(dir + "\\" + it.Name, it.Name, it.IsDir, it.Size, it.Modified, it.Name.StartsWith('.')); fe.Score = m.Score(it.Name, it.IsDir, depth, dir, false);
+                pending.Enqueue(fe);
+                if (Interlocked.Increment(ref prog.Found) >= MaxHits) { prog.Capped = true; stop.Cancel(); return; }
+            }
+        }
     }
 
     private static void Scan(string dir, bool recurse, string start, Matcher m, ConcurrentQueue<FileEntry> pending, Progress prog, CancellationTokenSource stop)

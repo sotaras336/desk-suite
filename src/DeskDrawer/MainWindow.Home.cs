@@ -114,13 +114,14 @@ public partial class MainWindow
             if (total == 0) continue;
             list.Add((d.Name, (label.Length > 0 ? label : d.DriveType == DriveType.Removable ? "USB Drive" : "Local Disk") + " (" + d.Name.TrimEnd('\\') + ")", free, total));
         }
+        try { foreach (var dev in Mtp.Devices()) { var (pfree, ptotal) = Mtp.Space(dev); list.Add((Mtp.Tag + dev, dev, pfree, ptotal)); } } catch { }   // phones: no drive letter, found through the shell
         return list;
     }
 
     /// A thin bar showing how full a drive is (red past 90%, like File Explorer).
     private static Border UsageBar(long free, long total, double width)
     {
-        double used = 1 - (double)free / total;
+        double used = total > 0 ? 1 - (double)free / total : 0;
         var track = new Border { Height = 5, Width = width, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 6, 0, 0) }; track.SetResourceReference(Border.BackgroundProperty, "CardLine");
         var fill = new Border { Height = 5, Width = width * used, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left };
         fill.SetResourceReference(Border.BackgroundProperty, used > 0.9 ? "Error" : "Accent");
@@ -137,8 +138,8 @@ public partial class MainWindow
             var card = Card(name, $"{FileEntry.FormatSize(free)} free of {FileEntry.FormatSize(total)}", out var img, 300);
             icons.Add((root, img, 64));
             var bar = UsageBar(free, total, 0); bar.Width = double.NaN; ((Border)bar.Child).Width = double.NaN; bar.Child = null;
-            var fill = new Border { Height = 5, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left }; fill.SetResourceReference(Border.BackgroundProperty, (double)(total - free) / total > 0.9 ? "Error" : "Accent");
-            bar.Child = fill; double used = (double)(total - free) / total; bar.SizeChanged += (_, _) => fill.Width = bar.ActualWidth * used;   // stretches with the card
+            var fill = new Border { Height = 5, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left }; fill.SetResourceReference(Border.BackgroundProperty, total > 0 && (double)(total - free) / total > 0.9 ? "Error" : "Accent");
+            bar.Child = fill; double used = total > 0 ? (double)(total - free) / total : 0; bar.SizeChanged += (_, _) => fill.Width = bar.ActualWidth * used;   // stretches with the card
             ((StackPanel)((Grid)card.Child).Children[1]).Children.Add(bar);
             card.MouseLeftButtonUp += (_, _) => Navigate(root);
             if (card is TapBorder tap) A11y.Button(tap, null, () => Navigate(root));
@@ -163,7 +164,7 @@ public partial class MainWindow
             sp.Children.Add(img);
             var t = Label(name, 14, "Fg"); t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 8, 0, 0); sp.Children.Add(t);
             var bar = UsageBar(free, total, 150); bar.HorizontalAlignment = HorizontalAlignment.Center; sp.Children.Add(bar);
-            var f = Label($"{FileEntry.FormatSize(free)} free of {FileEntry.FormatSize(total)}", 12, "FgDim"); f.HorizontalAlignment = HorizontalAlignment.Center; f.Margin = new Thickness(0, 4, 0, 0); sp.Children.Add(f);
+            var f = Label(total > 0 ? $"{FileEntry.FormatSize(free)} free of {FileEntry.FormatSize(total)}" : "Phone", 12, "FgDim"); f.HorizontalAlignment = HorizontalAlignment.Center; f.Margin = new Thickness(0, 4, 0, 0); sp.Children.Add(f);
             var tile = A11y.Button(new TapBorder { Child = sp, Padding = new Thickness(10, 12, 10, 12), Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = root }, null, () => Navigate(root));
             tile.MouseEnter += (_, _) => tile.SetResourceReference(Border.BackgroundProperty, "CardHover");
             tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;

@@ -306,7 +306,7 @@ public partial class MainWindow : Window
     private void Tab_DragEnter(object s, DragEventArgs e) { if (TabOf(s) is { } t && t != _tab) Activate(t); }
     private void Tab_DragOver(object s, DragEventArgs e)
     {
-        e.Effects = TabOf(s) is { Current: { } dir } && !IsVirtual(dir) && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } src ? EffectFor(src, dir, e.KeyStates) : DragDropEffects.None;
+        e.Effects = TabOf(s) is { Current: { } dir } && !IsVirtual(dir) && Dropped(e.Data) is { Length: > 0 } src ? EffectFor(src, dir, e.KeyStates) : DragDropEffects.None;
         e.Handled = true;
     }
     private void Tab_Drop(object s, DragEventArgs e) { if (TabOf(s) is { Current: { } dir } && !IsVirtual(dir)) DoDrop(e, dir); e.Handled = true; }
@@ -381,7 +381,7 @@ public partial class MainWindow : Window
     private static (string Root, string Query) SearchParts(string p) { int q = p.IndexOf('?'); return (p[SearchTag.Length..q], p[(q + 1)..]); }
     private bool InSearch => IsSearch(_tab.Current);
     /// Home and search results: not a real folder, so nothing can be pasted, created or dropped "here".
-    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p);
+    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p) || Mtp.Is(p);   // a phone is not a folder on disk either (its own code below handles paste and drop)
 
     private void NavigateTab(TabState tab, string path, bool push)
     {
@@ -392,7 +392,7 @@ public partial class MainWindow : Window
         }
         if (push && tab.Current != null && !string.Equals(tab.Current, path, StringComparison.OrdinalIgnoreCase)) { tab.Back.Push(tab.Current); tab.Fwd.Clear(); }
         tab.Current = path; tab.Filter = ""; tab.Kind = ""; tab.View = null; tab.Entries = null; tab.IconsRequested = false;
-        tab.Title = IsPage(path) ? Pages[path].Title : IsSearch(path) ? "Search: " + SearchParts(path).Query : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
+        tab.Title = IsPage(path) ? Pages[path].Title : IsSearch(path) ? "Search: " + SearchParts(path).Query : Mtp.Is(path) ? Mtp.Leaf(path) : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
         string iconOf = IsSearch(path) ? SearchParts(path).Root : path;
         tab.Glyph = IsPage(path) ? Pages[path].Glyph : "\uE8B7";
         tab.Icon = null; if (!IsPage(path)) IconCache.PathIcon(iconOf, true, ic => { if (tab.Current == path) tab.Icon = ic; });
@@ -403,12 +403,12 @@ public partial class MainWindow : Window
     private void UpdateNavButtons()
     {
         BackBtn.IsEnabled = _tab.Back.Count > 0; ForwardBtn.IsEnabled = _tab.Fwd.Count > 0;
-        UpBtn.IsEnabled = _tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null;
+        UpBtn.IsEnabled = _tab.Current != null && (Mtp.Is(_tab.Current) || !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null);
     }
 
     private void GoBack() { if (_tab.Back.Count == 0 || _tab.Current == null) return; _tab.Fwd.Push(_tab.Current); Navigate(_tab.Back.Pop(), push: false); }
     private void GoForward() { if (_tab.Fwd.Count == 0 || _tab.Current == null) return; _tab.Back.Push(_tab.Current); Navigate(_tab.Fwd.Pop(), push: false); }
-    private void GoUp() { if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
+    private void GoUp() { if (Mtp.Is(_tab.Current)) { Navigate(Mtp.Parent(_tab.Current!) ?? ThisPcTag); return; } if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
 
     private void Back_Click(object s, RoutedEventArgs e) => GoBack();
     private void Forward_Click(object s, RoutedEventArgs e) => GoForward();
@@ -486,6 +486,17 @@ public partial class MainWindow : Window
             var (sroot, q) = SearchParts(p); string leaf = Path.GetFileName(sroot.TrimEnd('\\')), where = sroot == ThisPcTag ? "this PC" : leaf.Length > 0 ? leaf : sroot;
             var back = new Button { Content = "Search results for “" + q + "” in " + where, Style = (Style)FindResource("Crumb"), ToolTip = "Back to " + sroot };
             back.Click += (_, _) => Navigate(sroot); Crumbs.Children.Add(back); return;
+        }
+        if (Mtp.Is(p))   // This PC > the phone > its folders
+        {
+            var crumbs = new List<(string Name, string Path)> { ("This PC", ThisPcTag) }; string at = Mtp.Tag;
+            foreach (var seg in p[Mtp.Tag.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries)) { at += (at == Mtp.Tag ? "" : "\\") + seg; crumbs.Add((seg, at)); }
+            foreach (var (name, path) in crumbs)
+            {
+                var b = new Button { Content = name, Style = (Style)FindResource("Crumb") }; b.Click += (_, _) => Navigate(path);
+                Crumbs.Children.Add(b); Crumbs.Children.Add(new Button { Content = "", Style = (Style)FindResource("CrumbArrow"), IsHitTestVisible = false });
+            }
+            Crumbs.Children.Add(new Border { Width = 64, Background = Brushes.Transparent }); return;
         }
         string root = Path.GetPathRoot(p) ?? p, acc = root;
         var parts = new List<(string Name, string Path)> { (root.TrimEnd('\\'), root) };
@@ -798,6 +809,26 @@ public partial class MainWindow : Window
         if (path is RecentTag or ThisPcTag) { Done(new List<FileEntry>(), null); return; }   // these pages build their own content
         if (path == HomeTag || path == QuickTag) { Pinned.Read(pins => Done(pins.Select(p => new FileEntry(new DirectoryInfo(p.Path))).ToList(), null)); return; }
         if (IsSearch(path)) { RunSearch(tab, path, showHidden, cts, Done); return; }
+        if (Mtp.Is(path))   // a phone: its own folder reader, and it may take a few seconds
+        {
+            Task.Run(() =>
+            {
+                var list = new List<FileEntry>(); string? error = null;
+                try
+                {
+                    foreach (var it in Mtp.Read(path))
+                    {
+                        bool dot = it.Name.StartsWith('.'); if (dot && !showHidden) continue;
+                        list.Add(new FileEntry(path + "\\" + it.Name, it.Name, it.IsDir, it.Size, it.Modified, dot));
+                    }
+                    list.Sort(Compare);
+                }
+                catch (Exception ex) { error = ex.Message; }
+                if (cts.IsCancellationRequested) return;
+                Dispatcher.BeginInvoke(() => Done(list, error));
+            });
+            return;
+        }
         Task.Run(() =>
         {
             var list = new List<FileEntry>(); string? error = null;
@@ -1095,15 +1126,30 @@ public partial class MainWindow : Window
     /// The folder a shortcut (.lnk) points to, or null. Handed to Windows, a folder shortcut opened in File Explorer.
     internal static string? FolderBehind(string path)
     {
+        if (Mtp.Is(path)) return null;
         if (Reach.Dir(path)) return path;
         if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return null;
         try { dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!; string t = sh.CreateShortcut(path).TargetPath; return !string.IsNullOrEmpty(t) && Reach.Dir(t) ? t : null; }
         catch { return null; }
     }
 
+    /// A file on the phone opens from a copy: it is copied into a temporary folder first, then started.
+    private void OpenFromPhone(string path)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "DeskDrawer phone", Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(dir);
+        Flash("Copying “" + Mtp.Leaf(path) + "” from the phone…"); var h = Hwnd;
+        Task.Run(() => ShellOps.Copy(new[] { path }, dir, h)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
+        {
+            string file = Path.Combine(dir, Mtp.Leaf(path));
+            if (t.Status == TaskStatus.RanToCompletion && t.Result && File.Exists(file)) { try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception ex) { Flash(ex.Message); } }
+            else Flash(ShellOps.LastError ?? "Couldn't copy it from the phone");
+        }));
+    }
+
     private void OpenFile(string path)
     {
         if (FolderBehind(path) is { } dir) { Navigate(dir); return; }
+        if (Mtp.Is(path)) { OpenFromPhone(path); return; }
         if (_pick != null) { PickDone(new List<string> { path }); return; }   // picker: Home's recent files and Quick Look's Enter answer the dialog, they never start the file
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
@@ -1137,7 +1183,7 @@ public partial class MainWindow : Window
 
     private void Paste(string destDir)
     {
-        if (IsVirtual(destDir) || ShellOps.ReadClipboard() is not { } clip) return;
+        if ((IsVirtual(destDir) && !Mtp.Is(destDir)) || ShellOps.ReadClipboard() is not { } clip) return;
         var (paths, cut) = clip; bool sameFolder = paths.All(p => string.Equals(Path.GetDirectoryName(p), destDir, StringComparison.OrdinalIgnoreCase));
         if (cut && sameFolder) return;
         Transfer(paths, destDir, cut, sameFolder);
@@ -1187,7 +1233,15 @@ public partial class MainWindow : Window
     private void PruneSearch(TabState tab)
     {
         if (tab.Entries == null || tab.Loading) return;
-        if (tab.Entries.RemoveAll(x => !Exists(x.FullPath)) == 0) return;
+        var listed = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);   // phone folders already read in this pass
+        bool Gone(FileEntry x)
+        {
+            if (!Mtp.Is(x.FullPath)) return !Exists(x.FullPath);
+            string parent = Mtp.Parent(x.FullPath)!;
+            if (!listed.TryGetValue(parent, out var names)) { try { names = Mtp.Read(parent).Select(i => i.Name).ToHashSet(StringComparer.OrdinalIgnoreCase); } catch { names = new(); } listed[parent] = names; }
+            return !names.Contains(x.Name);
+        }
+        if (tab.Entries.RemoveAll(Gone) == 0) return;
         tab.View = new ListCollectionView(tab.Entries); ApplyGrouping(tab); ApplyFilter(tab);
         Shown(tab);
     }
@@ -1231,6 +1285,7 @@ public partial class MainWindow : Window
 
     private void BeginRename(FileEntry e)
     {
+        if (Mtp.Is(e.FullPath)) { Flash("Renaming on the phone isn't available yet"); return; }
         foreach (var x in _tab.Entries ?? new()) x.IsRenaming = false;
         _renameGroup = null; e.EditName = e.Name; e.IsRenaming = true;
     }
@@ -1297,7 +1352,8 @@ public partial class MainWindow : Window
     private void ShowMenu()
     {
         if (List.SelectedItems.Count == 0) { ShowBackgroundMenu(); return; }
-        var sel = Sel(); var m = new ContextMenu(); _lastMenu = m;
+        var sel = Sel(); if (Mtp.Is(_tab.Current)) { PhoneMenu(sel); return; }
+        var m = new ContextMenu(); _lastMenu = m;
         var items = m.Items;
         if (sel.Count > 0)
         {
@@ -1308,7 +1364,7 @@ public partial class MainWindow : Window
             items.Add(new Separator());
             items.Add(MI("Cut", "", () => CopySelection(true), "Ctrl+X"));
             items.Add(MI("Copy", "", () => CopySelection(false), "Ctrl+C"));
-            if (SplitOn && _partner!.Current is { } other && !IsVirtual(other) && _pick == null)   // split view: the touch- and keyboard-friendly way across, no dragging needed
+            if (SplitOn && _partner!.Current is { } other && (!IsVirtual(other) || Mtp.Is(other)) && _pick == null)   // split view: the touch- and keyboard-friendly way across, no dragging needed
             {
                 var srcs = sel.Select(x => x.FullPath).ToList(); bool same = srcs.All(x => string.Equals(Path.GetDirectoryName(x), other, StringComparison.OrdinalIgnoreCase));
                 items.Add(MI("Copy to the other side", "", () => Transfer(srcs, other, move: false, sameFolder: same)));
@@ -1420,7 +1476,8 @@ public partial class MainWindow : Window
         _lazyPress = false;   // a drag from behind another app: it started, so the window stays where it is (the release happens inside the drag loop, often over that other app)
         List.ReleaseMouseCapture(); Mouse.Capture(null);   // the list held the mouse for its own selection: hand it to the drag, or it keeps "pressing" after the drop
         const uint okEffects = 1 | 2 | 4;   // copy, move, link
-        if (!ShellMenu.Drag(paths, Hwnd, okEffects, out _))
+        if (paths.Any(Mtp.Is)) DragDrop.DoDragDrop(List, PhoneData(paths), DragDropEffects.Copy | DragDropEffects.Move);   // only within DeskDrawer: a phone's items are not files File Explorer could take
+        else if (!ShellMenu.Drag(paths, Hwnd, okEffects, out _))
             DragDrop.DoDragDrop(List, new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
         _mqArmed = false; e.Handled = true;   // the button was let go inside the drag loop (often over another app): nothing here is still being pressed
     }
@@ -1435,20 +1492,26 @@ public partial class MainWindow : Window
         _dragItem = null;
     }
 
+    internal static DataObject PhoneData(string[] paths) { var d = new DataObject(); d.SetData(Mtp.Format, string.Join("\n", paths)); return d; }
+
     private static DragDropEffects EffectFor(string[] src, string dest, DragDropKeyStates keys)
     {
-        if (IsVirtual(dest)) return DragDropEffects.None;
+        if (IsVirtual(dest) && !Mtp.Is(dest)) return DragDropEffects.None;
         if (src.Any(p => string.Equals(p, dest, StringComparison.OrdinalIgnoreCase) || dest.StartsWith(p.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))) return DragDropEffects.None;   // into itself
         if ((keys & DragDropKeyStates.ControlKey) != 0) return DragDropEffects.Copy;
         if ((keys & DragDropKeyStates.ShiftKey) != 0) return DragDropEffects.Move;
+        if (Mtp.Is(dest) || Mtp.Is(src[0])) return DragDropEffects.Copy;   // between the PC and a phone: a copy unless Shift says move
         return string.Equals(Path.GetPathRoot(src[0]), Path.GetPathRoot(dest), StringComparison.OrdinalIgnoreCase) ? DragDropEffects.Move : DragDropEffects.Copy;
     }
+
+    /// What a drag carries: files from the PC (a file-drop list), or items that include a phone's (our own text format).
+    internal static string[]? Dropped(IDataObject d) => d.GetDataPresent(Mtp.Format) ? (d.GetData(Mtp.Format) as string)?.Split('\n') : d.GetDataPresent(DataFormats.FileDrop) ? d.GetData(DataFormats.FileDrop) as string[] : null;
 
     private string ListDropTarget(DragEventArgs e) => EntryUnder(e.OriginalSource) is { IsDir: true } d ? d.FullPath : _tab.Current!;
 
     private void List_DragOver(object s, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } src ? EffectFor(src, ListDropTarget(e), e.KeyStates) : DragDropEffects.None;
+        e.Effects = Dropped(e.Data) is { Length: > 0 } src ? EffectFor(src, ListDropTarget(e), e.KeyStates) : DragDropEffects.None;
         e.Handled = true;
     }
 
@@ -1456,7 +1519,7 @@ public partial class MainWindow : Window
 
     private void DoDrop(DragEventArgs e, string dest)
     {
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } src) return;
+        if (Dropped(e.Data) is not { Length: > 0 } src) return;
         var fx = EffectFor(src, dest, e.KeyStates); if (fx == DragDropEffects.None) return;
         bool sameFolder = src.All(p => string.Equals(Path.GetDirectoryName(p), dest, StringComparison.OrdinalIgnoreCase));
         if (fx == DragDropEffects.Move && sameFolder) return;
@@ -1467,7 +1530,7 @@ public partial class MainWindow : Window
 
     private void Tree_DragOver(object s, DragEventArgs e)
     {
-        e.Effects = TreeItemOf(e.OriginalSource) is { Tag: string path } && path != Placeholder && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } src ? EffectFor(src, path, e.KeyStates) : DragDropEffects.None;
+        e.Effects = TreeItemOf(e.OriginalSource) is { Tag: string path } && path != Placeholder && Dropped(e.Data) is { Length: > 0 } src ? EffectFor(src, path, e.KeyStates) : DragDropEffects.None;
         e.Handled = true;
     }
 
@@ -1577,6 +1640,8 @@ public partial class MainWindow : Window
         }
         pc.IsExpanded = true; Tree.Items.Add(pc);
         foreach (TreeViewItem d in pc.Items) ExactIcon(d);
+        Task.Run(() => { try { return Mtp.Devices(); } catch { return new List<string>(); } }).ContinueWith(t => Dispatcher.BeginInvoke(() =>   // phones: no drive letter; found in the background, their folders open in the main view
+        { foreach (var dev in t.Result) pc.Items.Add(Node(dev, Mtp.Tag + dev, "", lazy: false)); }));
     }
 
     private static Image TreeIcon(ImageSource src) => new() { Source = src, Width = 16, Height = 16, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };

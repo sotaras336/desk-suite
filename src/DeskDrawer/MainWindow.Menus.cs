@@ -17,6 +17,7 @@ public partial class MainWindow
 
     private void ShowBackgroundMenu()
     {
+        if (Mtp.Is(_tab.Current)) { PhoneMenu(null); return; }
         if (IsVirtual(_tab.Current) || _tab.Current is not { } dir) return;
         var m = new ContextMenu(); _lastMenu = m; var it = m.Items;
         var view = MI("View", "", () => { }); AddViewModeItems(view.Items); it.Add(view);
@@ -35,6 +36,31 @@ public partial class MainWindow
         it.Add(MI("Copy folder path", "", () => { try { Clipboard.SetText("\"" + dir + "\""); } catch { } }));
         it.Add(new Separator());
         it.Add(MI("Properties", "", ShowProperties, "Alt+Enter"));
+        m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
+    }
+
+    /// The right-click menu on a phone's folder or items: only what works there (open, cut, copy, paste, delete, refresh).
+    private void PhoneMenu(List<FileEntry>? sel)
+    {
+        var m = new ContextMenu(); _lastMenu = m; var it = m.Items; string dir = _tab.Current!;
+        if (sel is { Count: > 0 })
+        {
+            it.Add(MI("Open", "", OpenSelected, "Enter", bold: true));
+            it.Add(new Separator());
+            it.Add(MI("Cut", "", () => CopySelection(true), "Ctrl+X"));
+            it.Add(MI("Copy", "", () => CopySelection(false), "Ctrl+C"));
+            if (sel.Count == 1 && sel[0].IsDir) it.Add(MI("Paste into folder", "", () => Paste(sel[0].FullPath), "Ctrl+V", enabled: ShellOps.ReadClipboard() != null));
+            it.Add(new Separator());
+            it.Add(MI("Delete", "", () => DeleteSelection(false), "Del"));
+        }
+        else
+        {
+            var view = MI("View", "", () => { }); AddViewModeItems(view.Items); it.Add(view);
+            var sort = MI("Sort by", "", () => { }); AddSortItems(sort.Items); it.Add(sort);
+            it.Add(new Separator());
+            it.Add(MI("Refresh", "", ReloadActive, "F5"));
+            it.Add(MI("Paste", "", () => Paste(dir), "Ctrl+V", enabled: ShellOps.ReadClipboard() != null));
+        }
         m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
     }
 

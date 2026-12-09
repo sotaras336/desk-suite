@@ -215,7 +215,8 @@ public partial class MainWindow
         if (!PeerList.SelectedItems.Contains(_peerGrab)) { PeerList.SelectedItems.Clear(); PeerList.SelectedItems.Add(_peerGrab); }
         var paths = PeerList.SelectedItems.Cast<FileEntry>().Select(x => x.FullPath).ToArray(); _peerGrab = null;
         PeerList.ReleaseMouseCapture(); Mouse.Capture(null);
-        if (!ShellMenu.Drag(paths, Hwnd, 1 | 2 | 4, out _))
+        if (paths.Any(Mtp.Is)) DragDrop.DoDragDrop(PeerList, PhoneData(paths), DragDropEffects.Copy | DragDropEffects.Move);
+        else if (!ShellMenu.Drag(paths, Hwnd, 1 | 2 | 4, out _))
             DragDrop.DoDragDrop(PeerList, new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
         e.Handled = true;
     }
@@ -232,11 +233,11 @@ public partial class MainWindow
 
     /// Where a drop on the other side goes: the folder under the pointer, else the other side's own folder. null = nowhere (Home, search results).
     private string? PeerDropTarget(DragEventArgs e) =>
-        !SplitOn ? null : EntryIn(PeerList, e.OriginalSource) is { IsDir: true } d ? d.FullPath : IsVirtual(_partner!.Current) ? null : _partner.Current;
+        !SplitOn ? null : EntryIn(PeerList, e.OriginalSource) is { IsDir: true } d ? d.FullPath : IsVirtual(_partner!.Current) && !Mtp.Is(_partner.Current) ? null : _partner.Current;
 
     private void Peer_DragOver(object s, DragEventArgs e)
     {
-        e.Effects = PeerDropTarget(e) is { } dest && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } src ? EffectFor(src, dest, e.KeyStates) : DragDropEffects.None;
+        e.Effects = PeerDropTarget(e) is { } dest && Dropped(e.Data) is { Length: > 0 } src ? EffectFor(src, dest, e.KeyStates) : DragDropEffects.None;
         e.Handled = true;
     }
     private void Peer_Drop(object s, DragEventArgs e) { if (PeerDropTarget(e) is { } dest) DoDrop(e, dest); e.Handled = true; }

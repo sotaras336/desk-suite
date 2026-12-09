@@ -12,7 +12,7 @@ public static class Program
         if (Setup.IsSetupName() || args.Contains("--install")) return Setup.Install(start: !args.Contains("--nostart"));   // "DeskDrawer-Setup.exe" from the website: install, then start the installed copy (--nostart: Desk-Setup.exe installs several apps and starts none of them itself)
         if (args.Contains("--background") && Instance.IsRunning()) return 0;   // the sign-in start, but a copy is already up
         // --set (the Desk settings window, when DeskDrawer's pipe was busy): App handles it; it used to be handed over here as a folder called "KeepReady=1"
-        bool plain = args.Any(a => a is "--selftest" or "--makeicon" or "--shortcuts" or "--snapshot" or "--dialogtest" or "--picktest" or "--pickshot" or "--settingsshot" or "--default" or "--background" or "--uitest" or "--set");   // a test run never hands its arguments to the copy you are using
+        bool plain = args.Any(a => a is "--selftest" or "--phonetest" or "--makeicon" or "--shortcuts" or "--snapshot" or "--dialogtest" or "--picktest" or "--pickshot" or "--settingsshot" or "--default" or "--background" or "--uitest" or "--set");   // a test run never hands its arguments to the copy you are using
         if (!plain && !args.Contains("--new-window") && Instance.HandOff(args.Where(a => !a.StartsWith("--")).Select(App.CleanPath).ToList())) return 0;
         var app = new App(); app.InitializeComponent(); return app.Run();
     }

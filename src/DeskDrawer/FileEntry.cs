@@ -62,6 +62,15 @@ public sealed class FileEntry : INotifyPropertyChanged
         _type = IsDir ? "File folder" : Ext.Length > 1 ? Ext.TrimStart('.').ToUpperInvariant() + " file" : "File";
     }
 
+    /// A row of a phone's folder: there is no file on disk to ask, the phone's own answers are given.
+    public FileEntry(string fullPath, string name, bool isDir, long size, DateTime modified, bool hidden)
+    {
+        Name = name; FullPath = fullPath; IsDir = isDir; Ext = isDir ? "" : Path.GetExtension(name).ToLowerInvariant(); IsHidden = hidden;
+        _size = size; Modified = modified; ModifiedText = modified == DateTime.MinValue ? "" : modified.ToString("g");
+        _sizeText = isDir ? "" : FormatSize(size);
+        _type = isDir ? "File folder" : Ext.Length > 1 ? Ext.TrimStart('.').ToUpperInvariant() + " file" : "File";
+    }
+
     private static long SafeLength(FileInfo f) { try { return f.Length; } catch { return 0; } }
     private static DateTime SafeTime(FileSystemInfo fi) { try { return fi.LastWriteTime; } catch { return DateTime.MinValue; } }
 

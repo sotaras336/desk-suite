@@ -31,7 +31,6 @@ public static class ShellOps
 
     // IFileOperation: the copy engine File Explorer itself has used since Vista. Unlike the old SHFileOperation it is not limited to 260-character paths, it reports
     // a real error instead of a private code, and its copies, moves and deletes land in Explorer's own undo list.
-    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] private interface IShellItem { }
     [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IFileOperation   // every method declared, in vtable order: a missing one would shift the rest onto the wrong call
     {
@@ -56,7 +55,6 @@ public static class ShellOps
         [PreserveSig] int PerformOperations();
         [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
     }
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid iid, out IShellItem item);
     private static readonly Guid ClsidFileOperation = new("3AD05575-8857-4850-9277-11B85BDB8E09");
     private const uint FOFX_ADDUNDORECORD = 0x20000000, FOFX_RECYCLEONDELETE = 0x00080000, FOFX_SHOWELEVATIONPROMPT = 0x00040000, FOF_NOERRORUI = 0x400;
     private const int Cancelled = unchecked((int)0x800704C7), CancelledCopy = unchecked((int)0x80270000);   // ERROR_CANCELLED, COPYENGINE_E_USER_CANCELLED
@@ -74,12 +72,12 @@ public static class ShellOps
             try
             {
                 op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(ClsidFileOperation)!)!;
-                var iid = typeof(IShellItem).GUID; IShellItem? dest = null;
+                IShellItem? dest = null;
                 if ((hr = op.SetOperationFlags(f)) < 0) return; if (owner != IntPtr.Zero) op.SetOwnerWindow(owner);
-                if (to != null && (hr = SHCreateItemFromParsingName(to, IntPtr.Zero, ref iid, out dest)) < 0) { missing = to; return; }
+                if (to != null && ((dest = Mtp.Open(to, out hr)) == null || hr < 0)) { missing = to; return; }
                 foreach (var p in list)
                 {
-                    if ((hr = SHCreateItemFromParsingName(p, IntPtr.Zero, ref iid, out var item)) < 0) { missing = p; return; }   // nothing has been done yet: the whole job is refused, not half of it
+                    var item = Mtp.Open(p, out hr); if (item == null || hr < 0) { missing = p; return; }   // nothing has been done yet: the whole job is refused, not half of it
                     hr = func == FO_DELETE ? op.DeleteItem(item, IntPtr.Zero) : func == FO_MOVE ? op.MoveItem(item, dest!, null, IntPtr.Zero) : op.CopyItem(item, dest!, null, IntPtr.Zero);
                     if (hr < 0) return;
                 }
@@ -155,7 +153,8 @@ public static class ShellOps
     {
         var sc = new StringCollection(); foreach (var p in paths) sc.Add(p);
         if (sc.Count == 0) return;
-        var data = new DataObject(); data.SetFileDropList(sc);
+        var data = new DataObject();
+        if (paths.Any(Mtp.Is)) data.SetData(Mtp.Format, string.Join('\n', paths)); else data.SetFileDropList(sc);   // a phone's items have no path File Explorer could use
         data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 5)));   // 2 = move, 5 = copy
         Clipboard.SetDataObject(data, true);
     }
@@ -165,8 +164,8 @@ public static class ShellOps
         try
         {
             var d = Clipboard.GetDataObject();
-            if (d == null || !d.GetDataPresent(DataFormats.FileDrop)) return null;
-            var paths = (d.GetData(DataFormats.FileDrop) as string[])?.ToList(); if (paths == null || paths.Count == 0) return null;
+            if (d == null || !(d.GetDataPresent(DataFormats.FileDrop) || d.GetDataPresent(Mtp.Format))) return null;
+            var paths = (d.GetData(Mtp.Format) as string)?.Split('\n').ToList() ?? (d.GetData(DataFormats.FileDrop) as string[])?.ToList(); if (paths == null || paths.Count == 0) return null;
             bool cut = false;
             if (d.GetData("Preferred DropEffect") is MemoryStream ms && ms.Length >= 4) { var b = new byte[4]; ms.Position = 0; ms.Read(b, 0, 4); cut = (BitConverter.ToInt32(b) & 2) != 0; }
             return (paths, cut);
