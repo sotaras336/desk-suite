@@ -23,6 +23,14 @@ void ThemesSetSeparate(bool on) {   // on: every app starts from the suite's col
 }
 ws SharedThemeRead() { return ThemeOf(L"deskbar"); }
 void SharedThemeWrite(const ws& id) { ThemeSet(L"deskbar", id); }   // a colour picked in Quick settings
+bool SharedThemeFilesMoved() {   // any thread: did one of the colour files change since the last look? (a file stamp only: the reading and the restart stay on the UI thread)
+    static FILETIME last[3]; static bool first = true; bool moved = first; first = false; int i = 0;
+    for (auto* app : {L"", L"deskbar", L"deskmode"}) {
+        WIN32_FILE_ATTRIBUTE_DATA fa{}; FILETIME ft{}; if (GetFileAttributesExW(ThemePath(app).c_str(), GetFileExInfoStandard, &fa)) ft = fa.ftLastWriteTime;
+        if (CompareFileTime(&ft, &last[i]) != 0) { last[i] = ft; moved = true; } i++;
+    }
+    return moved;
+}
 void SharedThemeTick() {   // UI thread, every 2 s: DeskBar's or DeskMode's colour changed elsewhere (Settings > Colours, DeskDrawer) -> restart to wear it
     static bool started = false;
     if (!started) {

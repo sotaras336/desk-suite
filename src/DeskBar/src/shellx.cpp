@@ -75,9 +75,18 @@ static void SetAutoHide(bool on) {
     SHAppBarMessage(ABM_SETSTATE, &abd);
 }
 static std::atomic<bool> g_autoHideDue{false};   // Hide() asked for auto-hide while the taskbar was still being built: KeepHidden sets it once it is
+// Windows' own taskbar used to be hidden again only by the 250 ms look: whenever Explorer showed it (sign-in, a display change, Explorer restarting, a game closing) it
+// stayed on screen for up to a quarter of a second = a visible flash. Now the moment Explorer shows it, it is hidden again (a window event, a millisecond or two).
+static std::atomic<bool> g_hold{false}; static HWINEVENTHOOK g_trayHook = nullptr;
+static void CALLBACK TrayShown(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
+    if (!g_hold || obj != OBJID_WINDOW || !h) return;
+    wchar_t c[40] = L""; GetClassNameW(h, c, 40);
+    if (!wcscmp(c, L"Shell_TrayWnd") || !wcscmp(c, L"Shell_SecondaryTrayWnd")) Explorer::KeepHidden();
+}
 void Explorer::Hide() {   // auto-hide is remembered by Windows: next sign-in its taskbar starts out of the way
     HWND t = MainTray();
     if (t && ReadyToHide(t)) { g_autoHideDue = false; SetAutoHide(true); } else g_autoHideDue = true;
+    g_hold = true; if (!g_trayHook) g_trayHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, TrayShown, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     KeepHidden();
 }
 void Explorer::KeepHidden() {
@@ -110,6 +119,7 @@ static void RebuildExplorer(HWND tray) {
     Log(L"Explorer restarted: taskbar %s", t ? (HasPanel(t) ? L"with its panel" : L"up, panel still missing") : L"NOT back");
 }
 void Explorer::Restore(bool rebuild) {   // always back to a visible, docked taskbar (a stale "auto-hide" must never survive a quit)
+    g_hold = false;   // the taskbar is wanted again: stop hiding it
     ShowTrays();
     if (rebuild && IsWin11()) { HWND t = WaitForTray(1500); if (t && !HasPanel(t)) { RebuildExplorer(t); ShowTrays(); } }
     Log(L"Windows taskbar restored");

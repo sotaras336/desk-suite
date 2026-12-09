@@ -11,16 +11,38 @@ namespace {
 struct Tw {
     void* owner; View* v; Wnd* w; float* p; float from, to; double start; int ms, delay; Ease e;
     std::function<void(float)> fn; std::function<void()> done;
+    double last = -1;   // window tweens (AnimFn) only: time of their previous step; 0 = not stepped yet. -1 = a plain tween, clock as before
 };
 std::vector<Tw> g_tw; std::vector<Tw>* g_cur = nullptr; UINT_PTR g_animTimer;
 double NowMs() { static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }(); LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart * 1000.0 / f.QuadPart; }
 void Step();
-void Kick() { if (!g_animTimer) g_animTimer = UiTimer(12, Step); }
+// Frames follow the screen: a helper thread waits for each refresh (DwmFlush) and asks the UI thread for one step. A plain 12 ms timer beats against a 120 Hz screen
+// (8.3 ms) and is the lowest-priority message there is, so any busy moment became a stutter. The timer stays as a slow fallback (30 ms) in case the refresh signal
+// does not come (a screen off, no desktop composition): then Step still runs, just not as smoothly.
+std::atomic<bool> g_vsOn{false}, g_vsAlive{false}, g_vsPending{false};
+void VsyncLoop() {
+    for (;;) {
+        while (g_vsOn) {
+            uint64_t t0 = GetTickCount64(); DwmFlush();
+            if (GetTickCount64() - t0 < 2) Sleep(4);   // returned at once (nothing to wait for): never spin
+            if (g_vsOn && !g_vsPending.exchange(true)) UiPost([] { g_vsPending = false; if (g_animTimer) Step(); });
+        }
+        g_vsAlive = false; if (!g_vsOn || g_vsAlive.exchange(true)) break;
+    }
+}
+void Kick() {
+    if (g_animTimer) return;
+    g_animTimer = UiTimer(30, Step); g_vsOn = true;
+    if (!g_vsAlive.exchange(true)) std::thread(VsyncLoop).detach();
+}
 void Step() {
     std::vector<Tw> cur = std::move(g_tw); g_tw.clear(); g_cur = &cur;
     std::set<Wnd*> dirty; std::vector<std::function<void()>> dones; double now = NowMs();
     for (auto& t : cur) {
         if (!t.owner) continue;
+        // A panel's fade/slide used to start its clock when it was asked for; if the UI thread was busy before the first frame (seen: 108 ms on a Start open) the
+        // fade was already over and the panel popped in at full. Now the clock starts on the first frame drawn, and a stall mid-way only moves it one frame on.
+        if (t.last >= 0) { if (t.last == 0) t.start = now; else if (now - t.last > 34) t.start += now - t.last - 17; t.last = now; }
         double el = now - t.start - t.delay; if (el < 0) continue;
         float k = t.ms > 0 ? (float)(el / t.ms) : 1.f; bool fin = k >= 1; float eased = EaseF(t.e, k);
         if (t.p) *t.p = t.from + (t.to - t.from) * eased;
@@ -30,7 +52,7 @@ void Step() {
     }
     g_cur = nullptr;
     for (auto& t : cur) if (t.owner) g_tw.push_back(std::move(t));
-    if (g_tw.empty() && g_animTimer) { UiKillTimer(g_animTimer); g_animTimer = 0; }
+    if (g_tw.empty() && g_animTimer) { UiKillTimer(g_animTimer); g_animTimer = 0; g_vsOn = false; }
     for (auto* w : dirty) { if (!Wnd::From(w->hwnd) || Wnd::From(w->hwnd) != w) continue; w->Invalidate(); UpdateWindow(w->hwnd); }
     for (auto& d : dones) d();
 }
@@ -44,7 +66,7 @@ void Anim(View* v, float* p, float to, int ms, Ease e, int delay) {
     Kick();
 }
 void AnimFn(Wnd* w, int ms, Ease e, std::function<void(float)> fn, std::function<void()> done) {
-    g_tw.push_back({w, nullptr, w, nullptr, 0, 0, NowMs(), ms, 0, e, std::move(fn), std::move(done)});
+    g_tw.push_back({w, nullptr, w, nullptr, 0, 0, NowMs(), ms, 0, e, std::move(fn), std::move(done), 0});
     Kick();
 }
 void AnimCancel(void* owner) {

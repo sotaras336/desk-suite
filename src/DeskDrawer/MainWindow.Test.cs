@@ -39,10 +39,10 @@ public partial class MainWindow
                 Navigate(many); await Task.Delay(2000);
                 if (FindScroll(List) is { } sv)
                 {
-                    double Swipe(int msgs, int delta) { sv.ScrollToTop(); UpdateLayout(); for (int i = 0; i < msgs; i++) List.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent }); UpdateLayout(); return sv.VerticalOffset; }
-                    double notch = Wheel.Px(120), touch = Swipe(12, 10);   // 12 messages of 10 = one notch in total
+                    async Task<double> Swipe(int msgs, int delta) { sv.ScrollToTop(); UpdateLayout(); for (int i = 0; i < msgs; i++) List.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent }); await Task.Delay(900); UpdateLayout(); return sv.VerticalOffset; }   // it glides: wait for it to arrive
+                    double notch = Wheel.Px(120), touch = await Swipe(12, 10);   // 12 messages of 10 = one notch in total
                     Check("12 small touchpad messages scroll one notch, not twelve", Math.Abs(touch - notch) < 2, $"(moved {touch:0} px, a notch is {notch:0} px)");
-                    double keep = Wheel.Speed; Wheel.Speed = 0.4; double slow = Swipe(1, 120); Wheel.Speed = keep;
+                    double keep = Wheel.Speed; Wheel.Speed = 0.4; double slow = await Swipe(1, 120); Wheel.Speed = keep;
                     Check("the Slower setting moves less", Math.Abs(slow - notch * 0.4) < 2, $"({slow:0} px)");
                 }
                 else Check("the list's scroll viewer found", false);

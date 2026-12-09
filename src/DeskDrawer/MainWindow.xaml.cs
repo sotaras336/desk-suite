@@ -31,11 +31,14 @@ public partial class MainWindow : Window
     private string _sortKey = "Name"; private bool _sortAsc = true;
     private static readonly string[] ColumnNames = { "Name", "Date modified", "Type", "Size" };
 
+    private void OnDrivesChanged() => Dispatcher.BeginInvoke(() => { if (_tab?.Current is ThisPcTag or HomeTag && !_tab.Loading) ShowHome(); });
+
     public MainWindow() : this(null) { }
     public MainWindow(PickRequest? pick)
     {
-        _pick = pick;
+        _pick = pick; PrewarmDrives();
         InitializeComponent();
+        DrivesChanged += OnDrivesChanged; Closed += (_, _) => DrivesChanged -= OnDrivesChanged;
         Wheel.Speed = _settings.ScrollSpeed; Wheel.Attach(HomePane); Tree.Loaded += (_, _) => { if (FindScroll(Tree) is { } ts) Wheel.Attach(ts); };   // scroll by the wheel's own movement (a touchpad flew)
         HomePane.PreviewMouseLeftButtonUp += (_, _) => _cardClickAt = Environment.TickCount64;   // a click on a card of Home / This PC / Quick access / Recent: see SwallowCardContinuation
         BuildCommandBar(); Activated += (_, _) => { UpdateCommands(); SyncCut(); };   // the clipboard may have changed while we were in the background
@@ -284,6 +287,7 @@ public partial class MainWindow : Window
         if (swap) { _partner = _tab; _activeRight = !_activeRight; }
         foreach (var x in _tabs) { x.IsActive = x == t; x.IsPartner = SplitOn && x == _partner; }
         _tab = t; BindTab();
+        if (t.Stale) { t.Stale = false; if (t.Current != null && !t.Loading) { if (IsSearch(t.Current)) PruneSearch(t); else LoadTab(t); } }
         if (SplitOn) { LayoutPanes(); BindPeer(); }
     }
 
@@ -1174,7 +1178,7 @@ public partial class MainWindow : Window
             else if (t.IsFaulted) problem = "That didn't work: " + t.Exception?.GetBaseException().Message;
             else if (t.Status == TaskStatus.RanToCompletion) problem = ShellOps.LastError;   // null when you cancelled it yourself
             if (select != null && touchedDir != null && string.Equals(touchedDir, tab.Current, StringComparison.OrdinalIgnoreCase)) tab.SelectAfterLoad = new HashSet<string>(select, StringComparer.OrdinalIgnoreCase);
-            foreach (var x in _tabs) if (x.Current != null) { if (IsSearch(x.Current)) PruneSearch(x); else LoadTab(x); }   // search results: drop what is gone instead of searching all over again
+            foreach (var x in _tabs) if (x.Current != null) { if (x != _tab && !(SplitOn && x == _partner)) { x.Stale = true; continue; } if (IsSearch(x.Current)) PruneSearch(x); else LoadTab(x); }   // tabs out of sight re-read when you switch to them, not all at once after every delete/copy   // search results: drop what is gone instead of searching all over again
             if (problem != null) Flash(problem); else UpdateStatus();
         }), TaskScheduler.Default);
     }
@@ -1567,7 +1571,7 @@ public partial class MainWindow : Window
         foreach (var d in DriveInfo.GetDrives())
         {
             string label = "";
-            try { label = Reach.Dir(d.Name) && d.IsReady ? d.VolumeLabel : ""; } catch { }   // Reach first: IsReady on a network drive that is gone blocks the window
+            if (!Labels.TryGetValue(d.Name, out label!)) { label = ""; try { label = Reach.Dir(d.Name) && d.IsReady ? d.VolumeLabel : ""; } catch { } }   // the label read in the background first: a sleeping disk must not hold the window   // Reach first: IsReady on a network drive that is gone blocks the window
             string text = (label.Length > 0 ? label : d.DriveType == DriveType.Removable ? "Removable disk" : d.DriveType == DriveType.Network ? "Network drive" : "Local disk") + " (" + d.Name.TrimEnd('\\') + ")";
             pc.Items.Add(Node(text, d.Name, "", lazy: true));
         }

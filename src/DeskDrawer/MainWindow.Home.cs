@@ -84,13 +84,33 @@ public partial class MainWindow
         };
     }
 
+    private static List<(string Root, string Name, long Free, long Total)>? _drivesCache; private static int _drivesBusy;
+    private static event Action? DrivesChanged;
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Labels = new();   // drive root -> volume label, as last read
+    /// The drive list is read in the background: a sleeping external disk or a dead network drive took seconds to answer and froze the window. The page shows what was
+    /// read last time at once, and redraws itself when a fresh read finds a drive added or removed. (Only the very first read, if the start-up one is not done, waits.)
     private static List<(string Root, string Name, long Free, long Total)> Drives()
+    {
+        var c = _drivesCache; if (c == null) return _drivesCache = ReadDrives();
+        if (Interlocked.Exchange(ref _drivesBusy, 1) == 0)
+            Task.Run(() =>
+            {
+                try { var n = ReadDrives(); bool same = n.Count == c.Count && n.Zip(c).All(z => z.First.Root == z.Second.Root && z.First.Name == z.Second.Name); _drivesCache = n; if (!same) DrivesChanged?.Invoke(); }
+                catch { }
+                finally { _drivesBusy = 0; }
+            });
+        return c;
+    }
+    internal static void PrewarmDrives() => Task.Run(() => { try { _drivesCache ??= ReadDrives(); } catch { } });
+
+    private static List<(string Root, string Name, long Free, long Total)> ReadDrives()
     {
         var list = new List<(string, string, long, long)>();
         foreach (var d in DriveInfo.GetDrives())
         {
             long total = 0, free = 0; string label = "";
             try { if (Reach.Dir(d.Name) && d.IsReady) { total = d.TotalSize; free = d.AvailableFreeSpace; label = d.VolumeLabel; } } catch { }
+            Labels[d.Name] = label;
             if (total == 0) continue;
             list.Add((d.Name, (label.Length > 0 ? label : d.DriveType == DriveType.Removable ? "USB Drive" : "Local Disk") + " (" + d.Name.TrimEnd('\\') + ")", free, total));
         }

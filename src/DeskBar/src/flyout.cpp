@@ -49,6 +49,7 @@ void Flyout::Open(HMONITOR m) {
     mon = m; bool wasHiding = hiding; hiding = false; AnimCancel(this);
     if (!wasHiding) { OnOpen(); Place(true); if (needLayout) Layout(); }
     float off = std::min(curH * 0.12f, 36 * scale); shown = true;
+    if (!wasHiding) SetAlpha(0);   // see-through before it is shown: the fade-in below starts from nothing, not from one frame of the finished panel
     SetWindowPos(hwnd, HWND_TOPMOST, curX, curY + (int)off, curW, curH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     PaintNow();
     ForceForeground(hwnd);

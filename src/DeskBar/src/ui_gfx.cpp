@@ -71,9 +71,17 @@ static IDWriteTextFormat* GetFmt(const Font& f, TA ta, bool wrap, bool trim) {
     }
     return (g_fmt[key] = tf).Get();
 }
+// Every label, glyph and measurement used to shape its text from scratch on every frame (dozens per frame while a panel animates). A layout never changes once made,
+// so the same text in the same font and box is made once and kept (a few hundred at most; emptied when full).
+static std::unordered_map<std::wstring, ComPtr<IDWriteTextLayout>> g_lay;
 static ComPtr<IDWriteTextLayout> MkLayout(const ws& s, const Font& f, float w, float h, TA ta, bool wrap, bool trim) {
+    float ww = std::max(1.f, std::min(w, 100000.f)), hh = std::max(1.f, std::min(h, 100000.f));
+    wchar_t head[200]; swprintf_s(head, L"%s|%d|%d|%a|%a|%d|%d|%d|", f.fam, (int)(f.size * 100), f.weight, ww, hh, (int)ta, wrap ? 1 : 0, trim ? 1 : 0);
+    std::wstring key(head); key += s;
+    if (auto it = g_lay.find(key); it != g_lay.end()) return it->second;
     ComPtr<IDWriteTextLayout> l;
-    g_dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), GetFmt(f, ta, wrap, trim), std::max(1.f, std::min(w, 100000.f)), std::max(1.f, std::min(h, 100000.f)), &l);
+    g_dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), GetFmt(f, ta, wrap, trim), ww, hh, &l);
+    if (l) { if (g_lay.size() > 600) g_lay.clear(); g_lay[key] = l; }
     return l;
 }
 Sz MeasureText(const ws& s, const Font& f, float maxW, bool wrap) {
@@ -97,7 +105,7 @@ int TextHit(const ws& s, const Font& f, float x) {
 
 // ---------- Gfx ----------
 void Gfx::Reset(ID2D1RenderTarget* t) {
-    rt = t; bmp.clear(); sb.Reset(); clips.clear();
+    rt = t; bmp.clear(); grad.clear(); sb.Reset(); clips.clear();
     if (rt) { rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &sb); rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); }
 }
 static void FillGeom(Gfx& g, const Rf& r, ID2D1Brush* b, float rad) {
@@ -111,17 +119,21 @@ void Gfx::Fill(const Rf& r, const Brush& b, float rad) {
     if (b.k == Brush::None || r.w() <= 0 || r.h() <= 0) return;
     if (b.k == Brush::Solid) { FillC(r, b.c, rad); return; }
     D2D1_GRADIENT_STOP gs[3]; for (int i = 0; i < b.ns; i++) { gs[i].position = b.st[i].pos; gs[i].color = A(b.st[i].c); }
-    ComPtr<ID2D1GradientStopCollection> col; rt->CreateGradientStopCollection(gs, (UINT)b.ns, &col); if (!col) return;
-    ComPtr<ID2D1Brush> br;
+    // A gradient brush used to be built from scratch for every fill of every frame (every themed panel with a fade). The brush for a set of colours is kept and only moved.
+    std::string key; key.push_back(b.k == Brush::Linear ? 'L' : 'R'); key.append((const char*)gs, sizeof(D2D1_GRADIENT_STOP) * b.ns);
+    ComPtr<ID2D1Brush> br; if (auto it = grad.find(key); it != grad.end()) br = it->second;
     if (b.k == Brush::Linear) {
-        ComPtr<ID2D1LinearGradientBrush> lb;
-        rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.l + b.x0 * r.w(), r.t + b.y0 * r.h()), D2D1::Point2F(r.l + b.x1 * r.w(), r.t + b.y1 * r.h())), col.Get(), &lb);
-        br = lb;
+        D2D1_POINT_2F p0 = D2D1::Point2F(r.l + b.x0 * r.w(), r.t + b.y0 * r.h()), p1 = D2D1::Point2F(r.l + b.x1 * r.w(), r.t + b.y1 * r.h());
+        ComPtr<ID2D1LinearGradientBrush> lb; if (br) br.As(&lb);
+        if (lb) { lb->SetStartPoint(p0); lb->SetEndPoint(p1); }
+        else { ComPtr<ID2D1GradientStopCollection> col; rt->CreateGradientStopCollection(gs, (UINT)b.ns, &col); if (!col) return; rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1), col.Get(), &lb); br = lb; }
     } else {
-        ComPtr<ID2D1RadialGradientBrush> rb;
-        rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(r.l + b.x0 * r.w(), r.t + b.y0 * r.h()), D2D1::Point2F(0, 0), b.rel ? b.rx * r.w() : b.rx, b.rel ? b.ry * r.h() : b.ry), col.Get(), &rb);
-        br = rb;
+        D2D1_POINT_2F c0 = D2D1::Point2F(r.l + b.x0 * r.w(), r.t + b.y0 * r.h()); float rx = b.rel ? b.rx * r.w() : b.rx, ry = b.rel ? b.ry * r.h() : b.ry;
+        ComPtr<ID2D1RadialGradientBrush> rb; if (br) br.As(&rb);
+        if (rb) { rb->SetCenter(c0); rb->SetRadiusX(rx); rb->SetRadiusY(ry); }
+        else { ComPtr<ID2D1GradientStopCollection> col; rt->CreateGradientStopCollection(gs, (UINT)b.ns, &col); if (!col) return; rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(c0, D2D1::Point2F(0, 0), rx, ry), col.Get(), &rb); br = rb; }
     }
+    if (br && grad.find(key) == grad.end()) { if (grad.size() > 48) grad.clear(); grad[key] = br; }
     if (br) FillGeom(*this, r, br.Get(), rad);
 }
 void Gfx::Stroke(const Rf& r, D2D1_COLOR_F c, float rad, float w) {

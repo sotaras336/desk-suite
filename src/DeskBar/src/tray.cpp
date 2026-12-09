@@ -14,6 +14,12 @@ std::vector<std::shared_ptr<TrayIcon>> g_icons; HWND g_wnd = nullptr; UINT g_wmT
 struct CopyData { ULONG_PTR dwData; DWORD cbData; void* lpData; };
 
 HICON IconOf(DWORD v) { return (HICON)(INT_PTR)(int)v; }   // HICON/HWND are 32-bit significant, sign-extended
+// Windows' own volume/network/battery icons (fixed GUIDs, seen 2026-12-08) and Explorer's Bluetooth icon: the bar has its own, so never list them.
+bool IsWindowsOwn(const GUID& g, HWND h) {
+    static const GUID base = {0x7820AE70, 0x23E3, 0x4229, {0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C}};
+    if (!memcmp(&g.Data2, &base.Data2, sizeof(GUID) - 4) && g.Data1 >= 0x7820AE73 && g.Data1 <= 0x7820AE75) return true;
+    wchar_t cls[64] = L""; GetClassNameW(h, cls, 64); return !wcscmp(cls, L"BluetoothNotificationAreaIconWindowClass");
+}
 bool IsPromoted(const TrayIcon& i) { for (auto& p : S.promotedTrayIcons) if (EqI(p, i.exe)) return true; return false; }
 
 void QueueChanged() {   // icons change in bursts: never rebuild inside the message another program is waiting on
@@ -29,14 +35,15 @@ bool HandleNotify(const BYTE* p, DWORD size) {
     auto it = std::find_if(g_icons.begin(), g_icons.end(), [&](auto& i) { return i->Key() == key; });
     switch (op) {
     case NIM_ADD: case NIM_MODIFY: {
-        bool isNew = it == g_icons.end(); std::shared_ptr<TrayIcon> ic = isNew ? std::make_shared<TrayIcon>() : *it;
+        bool isNew = it == g_icons.end(); if (isNew && IsWindowsOwn(guid, hwnd)) return true;
+        std::shared_ptr<TrayIcon> ic = isNew ? std::make_shared<TrayIcon>() : *it;
         if (isNew) { ic->hwnd = hwnd; ic->id = id; ic->guid = guid; DWORD pid = 0; GetWindowThreadProcessId(hwnd, &pid); ic->exe = ExePathOfPid(pid); }
         if (flags & NIF_MESSAGE) ic->callback = U(N + 16);
         if (flags & NIF_ICON) { HICON h = IconOf(U(N + 20)); if (h != ic->hicon || isNew) { ic->hicon = h; ic->img = ImgFromHIcon(h, 32); } }
         if ((flags & NIF_TIP) && N + 24 + 256 <= (int)size) { ic->tip.assign((const wchar_t*)(p + N + 24), wcsnlen((const wchar_t*)(p + N + 24), 128)); }
         if (flags & NIF_STATE) { DWORD st = U(N + 280), mask = U(N + 284); if (mask & NIS_HIDDEN) ic->hidden = (st & NIS_HIDDEN) != 0; }
         if (ic->tip.size() > 127) ic->tip.resize(127);
-        if (isNew) { g_icons.push_back(ic); Log(L"tray +%s \"%s\" promoted=%d", FileNameOf(ic->exe).c_str(), ic->tip.c_str(), (int)IsPromoted(*ic)); }
+        if (isNew) { g_icons.push_back(ic); wchar_t cls[64] = L""; GetClassNameW(hwnd, cls, 64); Log(L"tray +%s \"%s\" promoted=%d key=%s class=%s", FileNameOf(ic->exe).c_str(), ic->tip.c_str(), (int)IsPromoted(*ic), ic->Key().c_str(), cls); }
         break; }
     case NIM_DELETE: if (it == g_icons.end()) return false; g_icons.erase(it); break;
     case NIM_SETVERSION: if (it == g_icons.end()) return false; (*it)->version = U(N + 800); break;

@@ -54,14 +54,23 @@ static void CrashOfferLater(int tries) {
     for (auto* b : AllBars()) if (b->hiddenFs) { if (tries < 30) UiOnce(60000, [tries] { CrashOfferLater(tries + 1); }); return; }
     CrashReportCheck();
 }
+// The two-second looks at files (another Desk app's colour choice, DeskDrawer.exe still there) used to run on the UI thread: on a slow or OneDrive disk each was a
+// hitch in every animation, every 2 s. They run on a thread of their own now; only a changed colour file reaches the UI thread.
+static void StartSlowChecks() {
+    std::thread([] {
+        for (;;) {
+            Sleep(2000);
+            if (SharedThemeFilesMoved()) UiPost([] { SharedThemeTick(); });   // another Desk app picked the suite's theme
+            if (!g_dev) FolderHandlerCheck();   // folders must open even when DeskDrawer.exe is gone
+        }
+    }).detach();
+}
 static void AppTick() {
     static int n = 0; n++; WatchdogBeat();
     BarsRebuildIfMonitorsChanged();
     if (!g_dev) Explorer::KeepHidden();
     BarsTick(); CheckReady();
     if (!g_dev && n == 120) TrimMemoryIfIdle();   // once, 30 s after start: the pages only start-up touched. Not again: under memory pressure a trimmed page comes back from disk, and the next Start would stutter
-    if (n % 8 == 4) SharedThemeTick();   // another Desk app picked the suite's theme (every 2 s)
-    if (!g_dev && n % 8 == 0) FolderHandlerCheck();   // folders must open even when DeskDrawer.exe is gone (every 2 s)
     if (n % 2400 == 1200) if (size_t f = IconTrim(400)) Log(L"icons: let go of %zu KB of icons nobody looked at in 10 min", f / 1024);   // every 10 min (250 ms ticks)
     if (n % 4 == 0) { ws req = DataPath(L"snap.req"); if (FileExists(req)) {   // debug: drop a file named snap.req into the data dir to get PNGs of the bars and the open panel
         DeleteFileW(req.c_str()); int i = 0; for (auto* b : AllBars()) b->Snapshot(DataPath(Fmt(L"live_bar%d.png", i++).c_str()));
@@ -96,7 +105,7 @@ int RunTaskbar(bool real) {
     // everything below is deferred: the bar is what you are waiting for
     UiOnce(100, [real] {
         SysStart(); MirrorStart();
-        if (real) { if (!g_sup) HooksEnsure(GetCurrentProcessId()); HooksListen(); ClipStart(); WinMoveStart(); RestoreMinAnimate(); DeskModeHotkeysStart(); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; GesturesStart(); }
+        if (real) { if (!g_sup) HooksEnsure(GetCurrentProcessId()); HooksListen(); ClipStart(); StartSlowChecks(); WinMoveStart(); RestoreMinAnimate(); DeskModeHotkeysStart(); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; GesturesStart(); }
         PrewarmPanels();
         CatalogLoad(); UiOnce(CatalogApps().empty() ? 500 : 4000, [] { CatalogRefresh([] { InvalidateAllWnds(); }); }); UiOnce(10000, ProgramsLoadAsync); CatalogWatch([] { InvalidateAllWnds(); }); FileIndexStart();
         if (!S.pinsImported) {   // first run: start with the pins Windows' taskbar had; a DeskBar that already has pins keeps its own

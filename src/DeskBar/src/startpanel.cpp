@@ -126,7 +126,9 @@ struct StartPanel : Flyout {
         auto* rc = SectionCard(home); SectionHeader(rc, L"Recent"); recentFilters = MkBox(rc, Lay::Wrap); recentFilters->gap = 6; recentFilters->margin = Thick(20, 0, 14, 8);
         recentGrid = MkBox(rc, Lay::Uniform); recentGrid->cols = 2; recentGrid->margin = Thick(12, 0, 12, 0); recentGrid->cellH = 52;
         auto* fc = SectionCard(home); SectionHeader(fc, L"Folders"); folders = MkBox(fc, Lay::Uniform); folders->cols = 6; folders->cellH = 80; folders->margin = Thick(11, 0, 11, 0);
+        LoadRecents();   // Start is built at idle after start-up: have the list ready, or the first open shows an empty Recent and the list jumps in ~0.75 s later
     }
+    void LoadRecents() { std::thread([this] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); auto items = RecentLoad(60); CoUninitialize(); UiPost([this, items] { recents = items; RenderRecent(); }); }).detach(); }
     void BuildAll() {
         auto* h = SectionHeader(allApps, L"All apps", L"Back", 0xE76B, [this] { ShowHome(); }, true); h->margin = Thick(36, 4, 30, 6);
         allList = MkBox(allApps, Lay::V); allList->margin = Thick(24, 0, 24, 16);
@@ -145,7 +147,7 @@ struct StartPanel : Flyout {
         if (key != homeKey) { homeKey = key; RenderPinned(); RenderFolders(); } else Relayout();
         homeScroll->ScrollTo(0, false); SetFocus(search);
         if (GetEnvironmentVariableW(L"DB3_START_SCROLLED", nullptr, 0)) UiOnce(1500, [this] { homeScroll->ScrollTo(homeScroll->MaxOff(), false); Invalidate(); });   // dev: a snapshot of the bottom of Start
-        std::thread([this] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); auto items = RecentLoad(60); UiPost([this, items] { recents = items; RenderRecent(); }); }).detach();
+        LoadRecents();   // refreshed on every open; the list from the last load shows meanwhile
         driftT0 = Now(); drift = UiTimer(66, [this] {
             double t = (Now() - driftT0) / 1000.0; struct D { float dx, dy, secs; }; static const D ds[3] = {{70, 55, 9}, {-60, 80, 11}, {80, -50, 13}};
             for (int i = 0; i < 3; i++) { float k = (float)((1 - cos(3.14159265 * t / ds[i].secs)) / 2); glow[i]->tx = ds[i].dx * k; glow[i]->ty = ds[i].dy * k; } Invalidate();

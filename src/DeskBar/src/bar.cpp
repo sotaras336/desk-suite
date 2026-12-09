@@ -339,7 +339,14 @@ void Bar::Tick() {
     // Windows can leave the bar flagged topmost yet stacked under a normal window (seen live 2026-12-06: maximized Claude above the bar, its bottom resize edge
     // answering presses on the bar; only a restart cleared it before). Any visible non-topmost window above the bar = re-assert.
     if (!hiddenFs) for (HWND a = GetWindow(hwnd, GW_HWNDPREV); a; a = GetWindow(a, GW_HWNDPREV))
-        if (IsWindowVisible(a) && !(GetWindowLongPtrW(a, GWL_EXSTYLE) & WS_EX_TOPMOST)) { wchar_t cls[64] = L""; GetClassNameW(a, cls, 64); Log(L"bar %d was stacked under a normal window (%s), put back on top", idx, cls); SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); break; }
+        if (IsWindowVisible(a) && !(GetWindowLongPtrW(a, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
+            // A window that keeps coming back over the bar (an overlay, a game helper) must not make the bar flip its z-order four times a second: after 4 re-raises
+            // within 10 s it is done at most every 10 s, and logged once per spell, not once per tick.
+            static uint64_t first[8], lastAt[8]; static int count[8]; int k = idx & 7; uint64_t n = Now();
+            if (n - first[k] > 10000) { first[k] = n; count[k] = 0; }
+            if (count[k] >= 4 && n - lastAt[k] < 10000) { if (count[k] == 4) { count[k] = 5; Log(L"bar %d: stacked under a window again and again: re-raising at most 4 times in 10 s now", idx); } break; }
+            if (count[k]++ < 4) { wchar_t cls[64] = L""; GetClassNameW(a, cls, 64); Log(L"bar %d was stacked under a normal window (%s), put back on top", idx, cls); }
+            lastAt[k] = n; SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); break; }
     if (!hiddenFs && (Now() - created < 6000 || (Now() / 250) % 4 == 0)) EnsurePlaced();
 }
 LRESULT Bar::Proc(UINT m, WPARAM w, LPARAM l) {

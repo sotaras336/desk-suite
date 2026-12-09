@@ -63,6 +63,7 @@ struct Gfx {
     ID2D1RenderTarget* rt = nullptr; float alpha = 1, scale = 1;
     ComPtr<ID2D1SolidColorBrush> sb;
     std::unordered_map<uint64_t, ComPtr<ID2D1Bitmap>> bmp;
+    std::unordered_map<std::string, ComPtr<ID2D1Brush>> grad;   // gradient brushes by their colours: moved, not rebuilt, on every fill
     std::vector<int> clips;                 // 0 = axis aligned, 1 = layer
     void Reset(ID2D1RenderTarget* t);
     D2D1_COLOR_F A(D2D1_COLOR_F c) const { c.a *= alpha; return c; }

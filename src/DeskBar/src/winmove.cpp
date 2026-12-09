@@ -36,9 +36,10 @@ RECT Proportional(const RECT& r, const RECT& fw, const RECT& tw) {   // same pla
 //  - hanging across two screens: it moves fully onto the screen with most of it; moved to a different screen: it keeps the same size
 //  - RELATIVE to that screen. Hold Alt while releasing to leave it exactly where it is. Snapped / maximised windows are left alone.
 struct Start { RECT rect; HMONITOR mon; RECT work; }; std::map<HWND, Start> g_starts; std::map<HWND, WINDOWPLACEMENT> g_keepMax;
-void Animate(HWND h, const RECT& from, const RECT& to) {   // a short ease so the window visibly slides into place
+static void AnimateNow(HWND h, const RECT from, const RECT to) {   // a short ease so the window visibly slides into place
     const int steps = 7;
     for (int i = 1; i <= steps; i++) {
+        if (!IsWindow(h)) return;
         double t = 1 - pow(1 - i / (double)steps, 3); auto L = [&](int a, int b) { return a + (int)lround((b - a) * t); };
         RECT s{L(from.left, to.left), L(from.top, to.top), L(from.right, to.right), L(from.bottom, to.bottom)};
         if (i < steps) { RECT o; GetWindowRect(h, &o); RECT v = VisibleRect(h); SetWindowPos(h, nullptr, s.left + (o.left - v.left), s.top + (o.top - v.top), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }   // only move; resize once at the end
@@ -46,6 +47,7 @@ void Animate(HWND h, const RECT& from, const RECT& to) {   // a short ease so th
         Sleep(12);
     }
 }
+void Animate(HWND h, const RECT& from, const RECT& to) { std::thread([=] { AnimateNow(h, from, to); }).detach(); }   // its own thread: the 85 ms of sleeping must not stall the thread that saw the drop (the bar's hover and clicks waited for it)
 // ---- maximized window moved to a screen of another scale (Win+Shift+Arrow, Surface 200% -> LG 100%) ----
 // Minecraft (an SDL window) landed 22 px short of the bar every time, its picture cut off. Measured: Windows puts it there in ONE size change, and Chrome moved the same
 // way lands exactly right, so it is the game's own answer to the scale change (it keeps its old size when Windows tells it the new scale). Nothing outside the game can stop
@@ -304,6 +306,13 @@ void SendToNextScreen(HWND h) {
 // FOREGROUND window only, so one that was not in front (clicked away from, or opened behind another) stayed stuck behind the bar. The log line names it.
 bool LiftSliver(HWND h, const RECT& r, const MONITORINFO& mi) {
     if (!Sliver(r, mi.rcWork, mi.rcMonitor)) return false;
+    // A window that will not stay lifted (a minimum size, an app that puts itself back) was moved every second, for ever: visible jitter and a log line each time.
+    // The same window is lifted at most 3 times in 30 s; after that it is left where it is until it has been fine for a while.
+    static std::map<HWND, std::pair<uint64_t, int>> tries; uint64_t now = Now();
+    if (tries.size() > 64) std::erase_if(tries, [](auto& kv) { return !IsWindow(kv.first); });
+    auto& tr = tries[h]; if (now - tr.first > 30000) tr = {now, 0};
+    if (tr.second >= 3) return true;   // counted as handled: the caller must not pull it back over the bar either
+    tr.second++;
     RECT c = LiftedRect(r, mi.rcWork);
     wchar_t t[80] = L""; GetWindowTextW(h, t, 80); DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
     Log(L"window hidden under the bar (top %d px above it), lifted: %s \"%s\" %s at %d,%d,%d,%d%s", (int)(mi.rcWork.bottom - r.top), ClassOf(h).c_str(), t, FileNameOf(ExePathOfPid(pid)).c_str(), (int)r.left, (int)r.top, (int)r.right, (int)r.bottom, GetForegroundWindow() == h ? L"" : L" (not the front window)");

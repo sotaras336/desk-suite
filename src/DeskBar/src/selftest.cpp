@@ -279,11 +279,11 @@ int RunSelfTest(const ws& outFile) {
             RECT tw = BarWorkAreaOn({0, 0, 1280, 800}, 1.5f), ts = FlyoutRectOn(tw, {0, 0, 1280, 800}, 1.5f, 640, 2000, false);
             check(L"panels: a 1280 x 800 tablet at 150% keeps Start on screen", inside(ts, tw), R(ts) + L" in " + R(tw));
         }
-        {   // the settings window's first size and place: centred, and never bigger than the screen (860 units at 150% is 1290 px, wider than a 1280 px tablet)
+        {   // the settings window's first size and place: centred, and never bigger than the screen (980 units at 150% is 1470 px, wider than a 1280 px tablet)
             struct { RECT work; float sc; } cases[] = {{{0, 0, 1280, 752}, 1.5f}, {{0, 0, 1920, 1032}, 2.25f}, {{-2736, 0, 0, 1728}, 2.f}, {{0, 0, 2560, 1392}, 1.f}, {{0, -1080, 1920, -48}, 1.25f}};
             bool ok = true; ws d; for (auto& c : cases) { RECT r = SettingsRectOn(c.work, c.sc); int cx = (r.left + r.right) / 2 - (c.work.left + c.work.right) / 2; if (!inside(r, c.work) || std::abs(cx) > 1) { ok = false; d += R(r) + L" in " + R(c.work) + L" | "; } }
             RECT big = SettingsRectOn({0, 0, 2560, 1392}, 1.f);
-            check(L"settings window: fits and is centred on every screen", ok && big.right - big.left == 860 && big.bottom - big.top == 680, d.empty() ? R(big) : d);
+            check(L"settings window: fits and is centred on every screen", ok && big.right - big.left == 980 && big.bottom - big.top == 780, d.empty() ? R(big) : d);
         }
     }
     {   // a scaling change (WM_DPICHANGED, sent here by hand as Windows would when the window crosses to a 200% screen): the settings window takes the suggested size, the bar-like windows do not

@@ -133,7 +133,7 @@ int PickRate(const ScreenMode& s, int want) { if (s.rates.empty()) return s.hz; 
 void DeskModeGo(bool max) {
     std::lock_guard<std::recursive_mutex> lk(g_dmMu);
     std::vector<std::pair<ws, int>> want;
-    for (auto& s : ScreenModes()) { if (s.rates.empty()) continue; want.push_back({s.device, PickRate(s, max ? (s.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz) : S.dmEasyHz)}); }
+    for (auto& s : ScreenModes()) { if (s.rates.empty()) continue; want.push_back({s.device, PickRate(s, max ? (s.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz) : (s.internal ? S.dmEasyHz : S.dmEasyMonitorHz))}); }
     SetPowerModeNow(max ? S.dmMaxMode : S.dmEasyMode);   // first: Windows reshuffles the screens when the power mode changes
     if (EnergySaverIsOn() >= 0) { if (max && S.dmMaxSaverOff) EnergySaverSet(false); if (!max && S.dmEasySaverOn) EnergySaverSet(true); }
     SetScreenRates(want); Log(L"deskmode: %s", max ? L"Go max" : L"Go easy");

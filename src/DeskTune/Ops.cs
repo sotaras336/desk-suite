@@ -21,7 +21,7 @@ public abstract class Op
     {
         using var p = Process.Start(new ProcessStartInfo(exe, args) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true })!;
         p.StandardOutput.ReadToEndAsync(); p.StandardError.ReadToEndAsync();
-        if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } return -1; }
+        if (!p.WaitForExit(timeoutMs)) { try { p.Kill(true); } catch { } return -1; }   // the whole tree: powershell's own children too
         return p.ExitCode;
     }
 }
@@ -102,7 +102,7 @@ public sealed class ServiceOp : Op
     public override JsonNode Apply()
     {
         int before = Start, delayed = Delayed;
-        if (Run("sc.exe", $"config \"{Name}\" start= disabled") != 0) throw new InvalidOperationException($"Windows refused to change the service {Name}.");
+        if (Run("sc.exe", $"config \"{Name}\" start= disabled", 15000) != 0) throw new InvalidOperationException($"Windows refused to change the service {Name}.");
         Run("sc.exe", $"stop \"{Name}\"", 20000);
         return new JsonObject { ["start"] = before, ["delayed"] = delayed };
     }
@@ -117,7 +117,7 @@ public sealed class ServiceOp : Op
         if (!Exists) return;   // the service is gone (removed by Windows or its app): nothing left to put back
         if (!Elevation.IsAdmin) throw new InvalidOperationException($"service {Name} needs administrator rights to put back");
         string type = s switch { 2 => delayed ? "delayed-auto" : "auto", 3 => "demand", 4 => "disabled", 0 => "boot", 1 => "system", _ => "demand" };
-        int code = Run("sc.exe", $"config \"{Name}\" start= {type}");
+        int code = Run("sc.exe", $"config \"{Name}\" start= {type}", 15000);   // a stuck service must not hold "Applying" for a minute per switch
         int want = s is >= 0 and <= 4 ? s : 3;
         if (code != 0 || Start != want) throw new InvalidOperationException($"Windows refused to put back the service {Name} (sc.exe answered {code})");
         if (s == 2) Run("sc.exe", $"start \"{Name}\"", 20000);   // not checked: its start type is back, and Windows starts it at the next restart anyway

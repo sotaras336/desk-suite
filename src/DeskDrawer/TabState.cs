@@ -14,7 +14,7 @@ public sealed class TabState : INotifyPropertyChanged
     public string Filter = "", Kind = "";   // Kind = the Filter menu's choice (Folders, Pictures...)
     public string ViewSig = "";   // which sort / grouping the list was last arranged with (each folder has its own)
     public CancellationTokenSource? Cts;
-    public bool IconsRequested, Loading;
+    public bool IconsRequested, Loading, Stale;   // Stale: changed by a file operation while out of sight; re-read when shown
     public string? Error;
     public HashSet<string> SelectAfterLoad = new(StringComparer.OrdinalIgnoreCase);
     public string? RenameAfterLoad;

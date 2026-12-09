@@ -1,16 +1,20 @@
-## Desk 4.3
+## Desk 4.4
 
-DeskBar and DeskDrawer changed (DeskTune is the same as before).
+A smoother, more polished round for all three apps.
 
 **DeskBar**
-- **Touch resize:** if Windows ever leaves the bar sitting under a normal window, the bar now notices and puts itself back on top. That was what made a finger on the bottom edge of a maximized window resize the window instead of tapping the bar.
-- **Full-screen games (Fortnite and friends):** DeskBar no longer fights a game that takes over a screen. It leaves the other screen's work area alone, so Windows' own taskbar stops popping up there every few seconds; it no longer carries the game to the other screen when the game changes the screen's resolution; Go max / Undo wait until a screen change has held for about 10 seconds, so a game's brief screen blip no longer changes both screens' modes; and the mouse stays on the game's screen instead of being pushed over to the other one.
-- **F11 in Minecraft (and other GLFW games):** F11 switches to a borderless window instead of real full screen, so the monitor does not go dark for a moment each way. Turn it off in Desk settings > DeskMode > "F11 goes borderless in games".
-- **Start and Win+V open on the screen the mouse is on**, not on the screen of the window you used last.
-- **Live search:** a new file, or a folder moved into place with everything inside it, is found by search straight away, and is still found after DeskBar restarts. A newly installed, updated or removed app shows up in search and Start within seconds, without restarting DeskBar.
+- **Smoother animations:** panels, menus and fades now follow the screen's refresh rate, so they glide instead of stuttering. A panel no longer pops in at full strength when the PC is busy for a moment as it opens.
+- **No more flashes:** Windows' own taskbar no longer shows up for a moment behind the bar, and Quick Settings and Start fade in from nothing instead of flashing a frame of the finished panel. Start's Recent list is ready the first time it opens.
+- **Less lag:** the checks that ran every two seconds (colour changes, whether DeskDrawer is still there) now run in the background, and a window that can't be dragged back from under the bar is no longer moved over and over.
+- **Go easy has a rate for each screen:** one for the built-in screen and one for the monitor.
+- **Settings:** a new Help page (version, report a problem, restart), a "Put this page back to normal" button on each page, search through every setting, and larger, easier-to-read text.
+- **Tray:** Windows' own volume, network, battery and Bluetooth icons are no longer duplicated next to DeskBar's own.
+- **Full-screen games:** while you are playing, the mouse stays on the game's screen. In the game's menus it can cross to the other screen like normal.
 
 **DeskDrawer**
-- Big photo folders zoom smoothly (Ctrl + wheel or pinch): only the pictures on screen are laid out, and sharper pictures load once you stop zooming.
-- Previews load faster and no longer get stuck on a plain file icon when Windows is busy or the file is an online-only OneDrive file.
+- Scrolling with the mouse wheel or touchpad glides.
+- The This PC page opens at once and no longer freezes while a sleeping external disk or a dead network drive answers.
+
+**DeskTune** has the same background fix for slow drives.
 
 Checksums are in `SHA256SUMS.txt`.

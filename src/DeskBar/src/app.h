@@ -254,6 +254,7 @@ ws WinGroupName(const WinInfo& w);
 ws WinIconKey(const WinInfo& w);
 
 // deskapps.cpp: Desk 4.0, the suite in one place (one theme file for all three apps, Settings > Desk apps installs and updates the others)
+bool SharedThemeFilesMoved();   // cheap, any thread
 void SharedThemeTick();   // SharedThemeRead/Write: core.h
 int FolderHandlerCheck();   // folders back to File Explorer while DeskDrawer's exe is missing (every 2 s)
 bool UpdateGet(const ws& url, std::string& out, size_t cap); ws UpdateHashFor(const std::string& sums, const ws& file); ws Sha256HexOf(const std::string& d);

@@ -779,10 +779,11 @@ struct DisplayPage : PageBase {
         // the presets, as cards
         dm::Title(col, L"Apply a preset");
         bool atMax = !scr.empty(), atEasy = !scr.empty();
-        for (auto& sc : scr) { if (sc.rates.empty()) continue; if (sc.hz != PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)) atMax = false; if (sc.hz != PickRate(sc, S.dmEasyHz)) atEasy = false; }
+        for (auto& sc : scr) { if (sc.rates.empty()) continue; if (sc.hz != PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)) atMax = false; if (sc.hz != PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)) atEasy = false; }
         auto* pr = MkBox(col, Lay::Uniform); pr->cols = ext0 ? 3 : 2; pr->gap = 10; pr->margin = Thick(0, 0, 0, 6);
-        ws maxSub, easySub = std::to_wstring(S.dmEasyHz) + L"Hz" + (S.dmEasySaverOn ? L" \u00B7 saver" : L"");
+        ws maxSub, easySub;
         for (auto& sc : scr) if (!sc.rates.empty()) maxSub += (maxSub.empty() ? L"" : L" + ") + std::to_wstring(PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)); maxSub += L"Hz";
+        for (auto& sc : scr) if (!sc.rates.empty()) easySub += (easySub.empty() ? L"" : L" + ") + std::to_wstring(PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)); easySub += L"Hz"; if (S.dmEasySaverOn) easySub += L" \u00B7 saver";
         Preset(pr, 0xEC4A, L"Go max", maxSub, atMax && pm == S.dmMaxMode, [this, scr] { Apply(scr, true); });
         if (ext0) {   // DeskMode's "monitor first": the monitor at its best, the built-in screen at 60
             ws firstSub = L"60 + "; for (auto& sc : scr) if (!sc.internal && !sc.rates.empty()) firstSub += std::to_wstring(sc.rates.back()); firstSub += L"Hz";
@@ -907,9 +908,8 @@ struct DeskModeSettings : PageBase {
         auto* d1 = MkLabel(c1, L"What the Go max button (and Ctrl+Alt+M) sets. \u201CMax\u201D uses the best refresh rate each screen offers.", FText(12), Col(K::White, 0xB0)); d1->wrap = true;
         rateStrip(c1, L"Built-in screen", lap, &S.dmMaxLaptopHz, true); rateStrip(c1, L"Monitor", mon, &S.dmMaxMonitorHz, true); modeStrip(c1, &S.dmMaxMode); sw(c1, L"Turn Energy saver off", &S.dmMaxSaverOff);
         dm::Title(this, L"\u201CGo easy\u201D"); auto* c2 = dm::Card(this);
-        auto* d2 = MkLabel(c2, L"What the Go easy button (and Ctrl+Alt+B) sets: a gentle refresh rate on every screen, for battery life and quiet fans.", FText(12), Col(K::White, 0xB0)); d2->wrap = true;
-        std::vector<int> all; for (auto& s : scr) for (int r : s.rates) if (std::find(all.begin(), all.end(), r) == all.end()) all.push_back(r); std::sort(all.begin(), all.end());
-        rateStrip(c2, L"Refresh rate", all, &S.dmEasyHz, false); modeStrip(c2, &S.dmEasyMode); sw(c2, L"Turn Energy saver on", &S.dmEasySaverOn);
+        auto* d2 = MkLabel(c2, L"What the Go easy button (and Ctrl+Alt+B) sets: a gentle refresh rate for each screen, for battery life and quiet fans.", FText(12), Col(K::White, 0xB0)); d2->wrap = true;
+        rateStrip(c2, L"Built-in screen", lap, &S.dmEasyHz, false); rateStrip(c2, L"Monitor", mon, &S.dmEasyMonitorHz, false); modeStrip(c2, &S.dmEasyMode); sw(c2, L"Turn Energy saver on", &S.dmEasySaverOn);
         dm::Title(this, L"By itself"); auto* c3 = dm::Card(this);
         sw(c3, L"Go max when a monitor and the charger are connected", &S.dmAutoMax);
         sw(c3, L"Go back to how things were when the PC runs on battery or the monitor is unplugged", &S.dmRestore);
