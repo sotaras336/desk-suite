@@ -38,6 +38,50 @@ std::string LogTail(size_t maxBytes) {   // the last part of DeskBar's log, whol
     if (d.size() > maxBytes) { d = d.substr(d.size() - maxBytes); auto nl = d.find('\n'); if (nl != std::string::npos) d = d.substr(nl + 1); }
     return d;
 }
+
+// Safety for the text that goes to the sheet. Anyone with the form link can send anything, so this only protects the honest reports and the person
+// reading them: (1) the text always starts with a fixed marker, so Google Sheets can never read a cell as a formula ("=", "+", "-", "@" first);
+// (2) invisible and direction-changing characters and control codes are removed; (3) private bits of the log (Windows user name, PC name, quoted
+// window/tray/device names, Wi-Fi and Bluetooth names) are blanked before sending.
+std::string StripOdd(const std::string& s) {
+    std::string o; o.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 && c != '\r' && c != '\n' && c != '\t') continue;
+        if (c == 0x7f) continue;
+        if (c == 0xE2 && i + 2 < s.size()) { unsigned char b = (unsigned char)s[i + 1], d = (unsigned char)s[i + 2];
+            if ((b == 0x80 && ((d >= 0x8B && d <= 0x8F) || (d >= 0xAA && d <= 0xAE))) || (b == 0x81 && d >= 0xA6 && d <= 0xA9)) { i += 2; continue; } }   // zero-width, direction marks and overrides, isolates
+        if (c == 0xEF && i + 2 < s.size() && (unsigned char)s[i + 1] == 0xBB && (unsigned char)s[i + 2] == 0xBF) { i += 2; continue; }   // BOM
+        o += (char)c;
+    }
+    return o;
+}
+void ReplaceAllI(std::string& s, const std::string& what, const std::string& with) {
+    if (what.size() < 3) return;
+    std::string low = s, w = what; for (auto& ch : low) ch = (char)tolower((unsigned char)ch); for (auto& ch : w) ch = (char)tolower((unsigned char)ch);
+    std::string o; size_t i = 0, k;
+    while ((k = low.find(w, i)) != std::string::npos) { o.append(s, i, k - i); o += with; i = k + w.size(); }
+    o.append(s, i, std::string::npos); s = o;
+}
+std::string Scrub(std::string s) {
+    wchar_t b[256]; DWORD n = 256;
+    if (GetUserNameW(b, &n)) ReplaceAllI(s, Narrow(b), "<user>");
+    n = 256; if (GetComputerNameW(b, &n)) ReplaceAllI(s, Narrow(b), "<pc>");
+    std::string o, line; size_t i = 0;
+    while (i <= s.size()) {   // line by line: names in quotes and after "found:" / "forget" are replaced
+        size_t e = s.find('\n', i); if (e == std::string::npos) e = s.size();
+        line = s.substr(i, e - i);
+        for (const char* key : {"bt search found:", "wifi forget"}) { auto k = line.find(key); if (k != std::string::npos) line = line.substr(0, k + strlen(key)) + " <name>"; }
+        std::string r; bool q = false;
+        for (char ch : line) { if (ch == '"') { q = !q; r += q ? "\"<name>" : "\""; continue; } if (!q) r += ch; }
+        if (q) r += "\"";
+        o += r; if (e < s.size()) o += '\n'; i = e + 1;
+    }
+    return o;
+}
+std::string Safe(const std::string& text, const std::string& details) {
+    return std::string("DESKBAR-REPORT\r\n") + StripOdd(text) + StripOdd(Scrub(details));
+}
 bool Post(const std::string& body) {
     wchar_t host[256], path[2048]; URL_COMPONENTS uc{sizeof uc}; uc.lpszHostName = host; uc.dwHostNameLength = 256; uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
     if (!WinHttpCrackUrl(kFormPost, 0, 0, &uc)) return false;
@@ -66,7 +110,7 @@ void Send() {
     ws info = Fmt(L"\r\n\r\n---\r\nDeskBar build: %s\r\nWindows: %s\r\nScreens: %s\r\nTheme: %s\r\n--- recent log ---\r\n", [] { wchar_t m[MAX_PATH]; GetModuleFileNameW(nullptr, m, MAX_PATH); std::string d; return ReadAll(m, d) ? Sha256HexOf(d).substr(0, 12) : ws(L"?"); }().c_str(), WindowsVersion().c_str(), MonSignature().c_str(), CurrentTheme().id);
     std::string crashes;   // what DeskBar, DeskDrawer and DeskTune wrote down when something went wrong (crash.txt / crash.log, stuck.txt), newest part
     for (auto& [name, file] : CrashFiles()) { std::string d; if (ReadAll(file, d) && !d.empty()) crashes += "\r\n--- " + Narrow(name) + " ---\r\n" + (d.size() > 4000 ? d.substr(d.size() - 4000) : d); }
-    std::string body = std::string(kFormEntry) + "=" + UrlEncode(Narrow(text + info) + LogTail(12000) + crashes);
+    std::string body = std::string(kFormEntry) + "=" + UrlEncode(Safe(Narrow(text), Narrow(info) + LogTail(12000) + crashes));
     HWND w = g_wnd;
     std::thread([body, w] { bool ok = Post(body); Log(L"bug report: %s", ok ? L"sent" : L"FAILED"); PostMessageW(w, WM_SENT, ok, 0); }).detach();
 }
@@ -125,7 +169,7 @@ bool CrashReportCheck() {
     return true;
 }
 
-int BugSendTest(const ws& text) { return Post(std::string(kFormEntry) + "=" + UrlEncode(Narrow(text))) ? 0 : 1; }
+int BugSendTest(const ws& text) { return Post(std::string(kFormEntry) + "=" + UrlEncode(Safe(Narrow(text), ""))) ? 0 : 1; }
 
 bool BugReportsOn() { return S.bugReports && *kFormPost && *kFormEntry; }
 
