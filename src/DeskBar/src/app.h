@@ -130,6 +130,7 @@ bool NightLightSet(bool on);
 int RotationLocked();                                                             // -1 not available, 0 free, 1 locked
 void RotationSetLocked(bool locked);
 int EnergySaverIsOn();                                                            // -1 unknown
+int EnergySaverLast();                                                            // the last answer, never waits
 bool EnergySaverSet(bool on);
 void ToggleTouchKeyboard();
 struct VolState { bool ok = false, muted = false; float vol = 0; ws device; };

@@ -797,7 +797,7 @@ struct DisplayPage : PageBase {
         auto* pc = dm::Card(col);
         dm::Strip(pc, {L"Recommended", L"Better", L"Best"}, pm, 3, [this](int i) { Change({}, i); });
 
-        { int es = EnergySaverIsOn(); if (es >= 0) {
+        { int es = EnergySaverLast() /* never ask Windows on the UI thread */; if (es >= 0) {
             auto* r = MkBox(pc, Lay::H); r->margin = Thick(2, 12, 0, 0); auto* g = MkGlyph(r, 0xEBB4, 14, Col(K::White, 0xC0)); g->va = Al::Center; g->margin = Thick(0, 0, 10, 0);
             auto* l = MkLabel(r, L"Energy saver", FText(13.5f)); l->star = 1; l->va = Al::Center;
             auto* t = r->Add(new Toggle()); t->va = Al::Center; t->Set(es == 1); t->onChange = [](bool on) { std::thread([on] { EnergySaverSet(on); }).detach(); }; } }

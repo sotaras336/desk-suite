@@ -35,6 +35,7 @@
 #include <memory>
 #include <functional>
 #include <mutex>
+#include <future>
 #include <thread>
 #include <atomic>
 #include <algorithm>

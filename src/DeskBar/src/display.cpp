@@ -153,18 +153,23 @@ void RotationSetLocked(bool locked) {
 namespace {
 const wchar_t* kSaverDll = L"C:\\Windows\\System32\\SettingsHandlers_OneCore_BatterySaver.dll";
 const wchar_t* kSaverId = L"SystemSettings_BatterySaver_LandingPage_OverrideControl";
-std::mutex g_saverMu; void* g_getSetting;
+std::timed_mutex g_saverMu; void* g_getSetting; std::atomic<int> g_saverLast{-1};
 void* SaverItem() {
-    RoInitialize(RO_INIT_MULTITHREADED);
     if (!g_getSetting) { HMODULE m = LoadLibraryW(kSaverDll); g_getSetting = m ? (void*)GetProcAddress(m, "GetSetting") : nullptr; if (!g_getSetting) return nullptr; }
     HSTRING id; WindowsCreateString(kSaverId, (UINT32)wcslen(kSaverId), &id); void* item = nullptr;
     using F = HRESULT(STDMETHODCALLTYPE*)(HSTRING, void**, void*); HRESULT hr = ((F)g_getSetting)(id, &item, nullptr); WindowsDeleteString(id);
     return hr == 0 ? item : nullptr;
 }
 void** Vt(void* o) { return *(void***)o; }
+// Windows' handler can simply never return (2026-12-11, around plug-in + Go max: the battery % stuck for 3 h, then the bar froze opening DeskMode).
+// So it runs on a thread of its own and no caller waits more than 3 s; a stuck call costs only Energy saver until the bar restarts.
+template <class F> int SaverBounded(F f) {
+    auto done = std::make_shared<std::promise<int>>(); auto got = done->get_future();
+    std::thread([done, f] { std::unique_lock<std::timed_mutex> lk(g_saverMu, std::chrono::seconds(2)); int r = -1; if (lk) { RoInitialize(RO_INIT_MULTITHREADED); r = f(); RoUninitialize(); } done->set_value(r); }).detach();
+    return got.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? got.get() : -1;
 }
-int EnergySaverIsOn() {
-    std::lock_guard<std::mutex> lk(g_saverMu); void* item = SaverItem(); if (!item) return -1; int r = -1;
+int SaverRead() {
+    void* item = SaverItem(); if (!item) return -1; int r = -1;
     HSTRING name; WindowsCreateString(L"Value", 5, &name); void* val = nullptr;
     using Get = HRESULT(STDMETHODCALLTYPE*)(void*, HSTRING, void**);
     HRESULT hr = SehCall([&] { return ((Get)Vt(item)[13])(item, name, &val); }); WindowsDeleteString(name);
@@ -175,8 +180,8 @@ int EnergySaverIsOn() {
     }
     ((IUnknown*)item)->Release(); return r;
 }
-bool EnergySaverSet(bool on) {
-    std::lock_guard<std::mutex> lk(g_saverMu); void* item = SaverItem(); if (!item) return false; bool ok = false;
+bool SaverWrite(bool on) {
+    void* item = SaverItem(); if (!item) return false; bool ok = false;
     HSTRING cls; const wchar_t* cn = L"Windows.Foundation.PropertyValue"; WindowsCreateString(cn, (UINT32)wcslen(cn), &cls);
     static const GUID iid = {0x629BDBC8, 0xD932, 0x4FF4, {0x96, 0xB9, 0x8D, 0x96, 0xC5, 0xC1, 0xE8, 0x58}}; void* fac = nullptr;
     HRESULT hr = RoGetActivationFactory(cls, iid, &fac); WindowsDeleteString(cls);
@@ -190,6 +195,10 @@ bool EnergySaverSet(bool on) {
     }
     ((IUnknown*)item)->Release(); return ok;
 }
+}
+int EnergySaverIsOn() { int r = SaverBounded([] { return SaverRead(); }); if (r >= 0) g_saverLast = r; return r; }
+int EnergySaverLast() { return g_saverLast; }
+bool EnergySaverSet(bool on) { bool ok = SaverBounded([on] { return (int)SaverWrite(on); }) == 1; if (ok) g_saverLast = on; return ok; }
 
 // ---------- touch keyboard ----------
 void ToggleTouchKeyboard() {
