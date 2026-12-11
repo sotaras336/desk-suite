@@ -9,8 +9,9 @@ public partial class App : Application
     public static string? ForcedTheme, SnapshotFile, UiTest;   // --uitest report.txt: drive the real window (MainWindow.Test.cs)
     public static string? Bounds;   // --bounds x,y,w,h: where a Side by side window goes (screen pixels)
     public static string? ForcedView;   // --view Details|List|Tiles|Icons, for snapshots
+    public static string? SplitFolder;   // --split folder: with --snapshot, turn split view on with that folder on the other side
     public static string? SelectName;   // --select name: with --snapshot, select that item first (to photograph the preview pane)
-    public static bool ShowMenu, ShowMore, BgMenu;   // --bgmenu: photograph the menu of empty space   // --showmore: photograph the themed "more options" menu of the first file   // --showmenu: with --snapshot, also open the right-click menu on the first item and photograph it
+    public static bool ShowMenu, BgMenu;   // --bgmenu: photograph the menu of empty space   // --showmenu: with --snapshot, also open the right-click menu on the first item and photograph it
     public static readonly List<string> StartPaths = new();
     /// Background: started at sign-in (--background), drawn once out of sight and hidden. Resident: this is the window that stays ready
     /// when closed (not a Ctrl+N window or a test run). Quitting: really exit (Windows shutting down, Setup replacing this copy).
@@ -53,9 +54,9 @@ public partial class App : Application
             else if (e.Args[i] == "--snapshot" && i + 1 < e.Args.Length) SnapshotFile = e.Args[++i];
             else if (e.Args[i] == "--selftest" && i + 1 < e.Args.Length) selfTest = e.Args[++i];
             else if (e.Args[i] == "--showmenu") ShowMenu = true;
-            else if (e.Args[i] == "--showmore") ShowMore = true;
             else if (e.Args[i] == "--bgmenu") { ShowMenu = true; BgMenu = true; }
             else if (e.Args[i] == "--select" && i + 1 < e.Args.Length) SelectName = e.Args[++i];
+            else if (e.Args[i] == "--split" && i + 1 < e.Args.Length) SplitFolder = CleanPath(e.Args[++i]);
             else if (e.Args[i] == "--view" && i + 1 < e.Args.Length) ForcedView = e.Args[++i];
             else if (e.Args[i] == "--new-window") newWindow = true;
             else if (e.Args[i] == "--bounds" && i + 1 < e.Args.Length) Bounds = e.Args[++i];
@@ -67,6 +68,9 @@ public partial class App : Application
         if (selfTest != null) { Shutdown(SelfTest.Run(selfTest)); return; }
         for (int i = 0; i + 1 < e.Args.Length; i++) if (e.Args[i] == "--dialogtest") { Shutdown(SelfTest.DialogTest(e.Args[i + 1])); return; } else if (e.Args[i] == "--pickshot") { Theme.Load(Settings.Load().Theme); Theme.Apply(); Shutdown(SelfTest.PickShot(e.Args[i + 1])); return; } else if (e.Args[i] == "--settingsshot") { App.SnapshotFile = e.Args[i + 1]; Theme.Load(ForcedTheme ?? Settings.Load().Theme); Theme.Apply(); Shutdown(SelfTest.SettingsShot(e.Args[i + 1])); return; } else if (e.Args[i] == "--picktest") { Theme.Load(Settings.Load().Theme); Theme.Apply(); Shutdown(SelfTest.PickTest(e.Args[i + 1])); return; }
         for (int i = 0; i + 1 < e.Args.Length; i++) if (e.Args[i] == "--phonetest") { Shutdown(SelfTest.PhoneTest(e.Args[i + 1])); return; }
+#if WORDTEST
+        for (int i = 0; i + 1 < e.Args.Length; i++) if (e.Args[i] == "--wordtest") { Shutdown(SelfTest.WordTest(e.Args[i + 1])); return; }
+#endif
         for (int i = 0; i + 1 < e.Args.Length; i++) if (e.Args[i] == "--makeicon") { IconMaker.Make(e.Args[i + 1]); Shutdown(0); return; }
         if (e.Args.Contains("--shortcuts")) { Shortcuts.Make(); Shutdown(0); return; }
         if (e.Args.Length >= 2 && e.Args[0] == "--set")   // from the Desk settings window (DeskBar)
@@ -80,7 +84,7 @@ public partial class App : Application
         if (!st.Gpu) System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;   // measured: 200 MB with the GPU, 115 MB without
         Theme.Load(ForcedTheme ?? SharedTheme.Read() ?? st.Theme);   // the suite's one theme first (DeskBar may have changed it)
         Theme.Apply();
-        if (SnapshotFile == null) try { DefaultApp.MigrateFromDexplorer(Environment.ProcessPath!); } catch { }
+        if (SnapshotFile == null) try { DefaultApp.MigrateFromDexplorer(Environment.ProcessPath!); if (DefaultApp.IsOn) DefaultApp.AutoPlay(true, Environment.ProcessPath!); } catch { }   // the second: installs that switched folders on before AutoPlay was covered
         if (!st.ShortcutsMade && SnapshotFile == null) { Shortcuts.Make(); st.ShortcutsMade = true; st.Save(); }   // first run: a Start Menu and a Desktop entry, so it is one click away
         bool test = SnapshotFile != null;
         if (!test && !newWindow && !Background && Instance.HandOff(StartPaths)) { Shutdown(0); return; }   // already open: the folder becomes a tab there

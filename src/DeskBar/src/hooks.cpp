@@ -18,6 +18,19 @@ void SendTagged(std::initializer_list<std::pair<WORD, bool>> keys) {   // (vk, i
 }
 bool Down(int vk) { return GetAsyncKeyState(vk) & 0x8000; }
 
+// ---- Ctrl+V on the desktop ----
+// With no icon selected, Explorer drops a keyboard paste onto a fixed, taken spot and (grid on) shoves the icons along (reproduced on the LG 2026-12-11).
+// The shell's own "paste" command uses the first free spot, so that one case goes to it, in a throwaway process: a long copy must never run in here.
+bool PasteToFreeSpot() {
+    HWND fg = GetForegroundWindow(); ws c = ClassOf(fg); if (c != L"Progman" && c != L"WorkerW") return false;
+    GUITHREADINFO gi{sizeof gi}; if (!GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gi) || ClassOf(gi.hwndFocus) != L"SysListView32") return false;   // not while renaming: an edit box has the focus
+    DWORD_PTR selected = 1; if (!SendMessageTimeoutW(gi.hwndFocus, LVM_GETSELECTEDCOUNT, 0, 0, SMTO_ABORTIFHUNG, 50, &selected) || selected) return false;
+    if (!IsClipboardFormatAvailable(CF_HDROP)) return false;
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); ws cmd = Fmt(L"\"%s\" --pastedesktop", exe);
+    STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{}; if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    AllowSetForegroundWindow(pi.dwProcessId); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return true;   // so a "replace file?" question comes to the front
+}
+
 // ---- Windows key ----
 LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     if (code < 0) return CallNextHookEx(g_kb, code, w, l);
@@ -33,6 +46,7 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
         }
         if (f11Held) { if (w == WM_KEYUP || w == WM_SYSKEYUP) f11Held = false; return 1; }   // key repeats and the release of an F11 we took
     }
+    if (k->vkCode == 'V' && w == WM_KEYDOWN && k->dwExtraInfo != kTag && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !Down(VK_LWIN) && !Down(VK_RWIN) && PasteToFreeSpot()) return 1;
     bool clipKey = S.clipHistory && S.clipWinV;   // Win+V opens DeskBar's clipboard history (clipboard.cpp)
     if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey)) return CallNextHookEx(g_kb, code, w, l);
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN, up = w == WM_KEYUP || w == WM_SYSKEYUP; UINT vk = k->vkCode;
@@ -129,7 +143,8 @@ bool InBarRow(const RECT& mon, POINT p) {
 }
 void Process(POINT p, int dx, int dy, bool fromRaw) {
     if (!BridgeActive()) { if (g_haveClip) ReleaseClip(); return; }
-    int ci = FindMon(p); if (ci < 0) return; RECT cur = g_mons[ci];
+    POINT at = p; if (!fromRaw) GetCursorPos(&at);   // the hook's point can lie past the game's cursor lock, on the next screen: locking the cursor to THAT screen pulled it out of games (proven 2026-12-11)
+    int ci = FindMon(at); if (ci < 0) return; RECT cur = g_mons[ci];
     { std::lock_guard<std::mutex> l(g_mmu); if (!EnsureClip(cur)) { g_pressure = 0; return; } }
     uint64_t now = GetTickCount64(); if (now < g_cooldown) return;
     Edge edge = Edge::None; double amount = 0;
@@ -143,7 +158,11 @@ void Process(POINT p, int dx, int dy, bool fromRaw) {
     if ((edge == Edge::Left || edge == Edge::Right) && InBarRow(cur, p)) edge = Edge::None;   // the bar's corners (Show desktop, Start) must stay clickable
     if (edge == Edge::None) { if (now - g_lastPush > 200) g_pressure = 0; return; }
     int ni = Neighbour(ci, edge); if (ni < 0) { g_pressure = 0; return; }
-    if (FullscreenFront(cur)) { g_pressure = 0; return; }   // a game filling this screen: the cursor stays on it (it used to be pushed over to the other screen mid-game)
+    if (FullscreenFront(cur)) {   // a game filling this screen, mid-play: the cursor stays on it. In its menus (cursor shown) it may cross like anywhere else
+        CURSORINFO cinfo{sizeof cinfo}; bool shown = GetCursorInfo(&cinfo) && (cinfo.flags & CURSOR_SHOWING) && cinfo.hCursor;
+        static int lastShown = -1; if (lastShown != (int)shown) { lastShown = shown; Log(L"mouse bridge: full-screen window in front, cursor %s", shown ? L"shown (menu): may cross" : L"hidden (playing): kept on its screen"); }
+        if (!shown) { g_pressure = 0; return; }
+    }
     if (edge != g_pushEdge || now - g_lastPush > 250) { g_pressure = 0; g_pushStart = now; }
     g_pushEdge = edge; g_lastPush = now; g_pressure += amount;
     double counts; uint64_t ms; switch (S.edgeResistance) { case 0: counts = 0; ms = 0; break; case 1: counts = 14; ms = 60; break; case 3: counts = 90; ms = 320; break; default: counts = 38; ms = 150; }
@@ -186,6 +205,19 @@ void KeyThread() {
     g_kb = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, g_inst, 0); if (!g_kb) { Log(L"WinKeyHook: SetWindowsHookEx failed %lu", GetLastError()); return; }
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
 }
+}
+
+// "--pastedesktop": the desktop's right-click Paste, then stay alive until the shell's copy has finished.
+int RunDesktopPaste() {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    long refs = 0; IUnknown* ref = nullptr; if (SUCCEEDED(SHCreateThreadRef(&refs, &ref))) SHSetInstanceExplorer(ref);
+    PIDLIST_ABSOLUTE desk = nullptr; bool ok = false;
+    if (SUCCEEDED(SHGetKnownFolderIDList(FOLDERID_Desktop, 0, nullptr, &desk))) {
+        SHELLEXECUTEINFOW x{sizeof x}; x.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC; x.lpVerb = L"paste"; x.lpIDList = desk; x.nShow = SW_SHOWNORMAL;
+        ok = ShellExecuteExW(&x); CoTaskMemFree(desk);
+    }
+    if (ref) { SHSetInstanceExplorer(nullptr); ref->Release(); MSG m; while (refs > 0 && GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); } }
+    return ok ? 0 : 1;
 }
 
 int RunHooks(DWORD parentPid) {

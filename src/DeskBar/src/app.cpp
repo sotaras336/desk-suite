@@ -5,6 +5,7 @@
 
 int RunSupervisor();                      // supervisor.cpp
 int RunHooks(DWORD parentPid);            // hooks.cpp
+int RunDesktopPaste();                    // hooks.cpp
 int RunSelfTest(const ws& outFile);       // selftest.cpp
 int RunStackOf(DWORD pid, const ws& outPath);   // watchdog.cpp
 void WatchdogStart(bool kill); void WatchdogBeat(); void StallForTest(int secs);
@@ -155,6 +156,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     g_wifiPreview = val(L"--wifipreview"); g_page = val(L"--page"); g_withTray = has(L"--tray"); g_sup = has(L"--sup");
     if (has(L"--restore")) { LogInit(false); LoadSettings(); Explorer::Restore(); Sleep(400); return 0; }
     if (has(L"--supervise")) return RunSupervisor();
+    if (has(L"--pastedesktop")) return RunDesktopPaste();
     if (has(L"--hooks")) return RunHooks((DWORD)_wtoi(val(L"--hooks").c_str()));
     if (!val(L"--stackof").empty() && argc > 3) { LogInit(false); return RunStackOf((DWORD)_wtoi(val(L"--stackof").c_str()), argv[argc - 1]); }
     if (has(L"--btsearch")) { LogInit(false); UiInit(); BtFindNew([](std::vector<BtDev> v, bool done) { if (!done) return; for (auto& d : v) Log(L"bt search found: %s", d.name.c_str()); PostQuitMessage(0); }); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); Sleep(500); return 0; }   // dev: what Add device finds (in the log)

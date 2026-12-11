@@ -58,4 +58,6 @@ std::vector<Bar*> AllBars();
 TaskBtn* FindBtn(const ws& key);
 extern ws g_devScreen;                    // "surface" | "lg" | "all"
 
+struct UsbDrive { ws name, letters, model; DWORD device; ULONGLONG free = 0, total = 0; };   // eject.cpp
+std::vector<UsbDrive> UsbDrives(); bool UsbEject(DWORD device, ws& blocker);
 void TrayStart(); void TrayStop(); void TrayKeepOnTop(); void TrayAnnounce(); void TrayPlace(const RECT& r); void TrayRefresh(); void TrayToggleOverflow(Bar* bar);

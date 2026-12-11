@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -260,6 +261,37 @@ public partial class MainWindow
                 TestPressAt = null; _lazyPress = false; _dragItem = null; _pendingSingle = null; List.ReleaseMouseCapture();
                 fd?.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Normal);
                 Navigate(root); await Task.Delay(800);
+            }
+            if (Want("removal"))   // Windows asks before ejecting a drive: the tab on it leaves and nothing keeps it open (MainWindow.Removal.cs). X: is a stand-in drive.
+            {
+                var top = Path.Combine(root, "removal"); Directory.CreateDirectory(Path.Combine(top, "a", "b")); string letter = "X:";
+                if (Directory.Exists(letter + "\\")) Check("removal: drive X: is free for the test", false);
+                else
+                {
+                    Process.Start(new ProcessStartInfo("subst.exe", $"{letter} \"{top}\"") { CreateNoWindow = true })!.WaitForExit();
+                    try
+                    {
+                        bool Held()   // a folder cannot be renamed while something inside it is open
+                        {
+                            try { Directory.Move(Path.Combine(top, "a"), Path.Combine(top, "a2")); } catch { return true; }
+                            for (int i = 0; ; i++) try { Directory.Move(Path.Combine(top, "a2"), Path.Combine(top, "a")); return false; } catch when (i < 50) { Thread.Sleep(20); }   // a virus scanner looks at the renamed folder for a moment
+                        }
+                        for (int i = 0; i < 4; i++) for (int j = 0; j < 100; j++) for (int k = 0; k < 150; k++) Directory.CreateDirectory(Path.Combine(top, "a", "b", $"folder{i}", $"s{j}", $"t{k}"));   // enough that their sizes are still being added up when the question comes
+                        SetViewMode("Details"); Navigate(letter + "\\a\\b"); await Task.Delay(500);
+                        Check("removal: an open tab holds the folder, and Windows is asked to tell us first", Held() && _removal.ContainsKey(letter + "\\"));
+                        if (_removal.TryGetValue(letter + "\\", out var reg))
+                        {
+                            var msg = Marshal.AllocHGlobal(Marshal.SizeOf<DevBroadcastHandle>());
+                            Marshal.StructureToPtr(new DevBroadcastHandle { Size = Marshal.SizeOf<DevBroadcastHandle>(), DeviceType = 6, Note = reg.Note }, msg, false);
+                            Check("removal: the folder sizes are still being counted as Windows asks", FolderSizes.Counting);
+                            SendMessageW(Hwnd, 0x219, (IntPtr)0x8001, msg); Marshal.FreeHGlobal(msg);
+                            bool heldAtOnce = Held(); await Task.Delay(1200);
+                            Check("removal: asked to eject, the tab goes to This PC", _tab.Current == ThisPcTag, _tab.Current ?? "");
+                            Check("removal: and nothing holds the drive, already when we answer", !heldAtOnce && !Held() && _removal.Count == 0, $"(held at once {heldAtOnce}, held later {Held()}, still registered {_removal.Count}, still counting {FolderSizes.Counting})");
+                        }
+                    }
+                    finally { Process.Start(new ProcessStartInfo("subst.exe", $"{letter} /d") { CreateNoWindow = true })!.WaitForExit(); }
+                }
             }
             if (Want("merge"))   // a change in the open folder is merged into the list on screen: rows that stay keep their objects, selection and place
             {

@@ -42,7 +42,37 @@ public static class DefaultApp
         }
         if (on) { using var k = cu.CreateSubKey(WinE + @"\command"); k.SetValue("", $"\"{exe}\" shell:Home"); k.SetValue("DelegateExecute", ""); }
         else cu.DeleteSubKeyTree(WinE, false);
+        AutoPlay(on, exe);
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);   // SHCNE_ASSOCCHANGED: tell the shell right away
+    }
+
+    /// A plugged-in disk is opened by AutoPlay, whose "Open folder" asks for Folder\open (File Explorer) and skips the Drive default above,
+    /// so DeskDrawer is its own AutoPlay choice. Only Windows' "Open folder" is replaced: "Take no action" and other apps stay.
+    // shortcut: if DeskDrawer.exe goes missing, DeskBar's folder fallback removes the verb but not this choice; teach deskapps.cpp if that bites.
+    public static void AutoPlay(bool on, string exe)
+    {
+        const string root = @"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers", ours = "DeskDrawerOpenFolder", windows = "MSOpenFolder";
+        var cu = Registry.CurrentUser;
+        if (on)
+        {
+            using (var k = cu.CreateSubKey($@"{root}\Handlers\{ours}"))
+            {
+                k.SetValue("Action", "Open folder to view files"); k.SetValue("Provider", "DeskDrawer"); k.SetValue("DefaultIcon", $"{exe},0");
+                k.SetValue("InvokeProgID", "Drive"); k.SetValue("InvokeVerb", Verb);
+            }
+            using (var k = cu.CreateSubKey($@"{root}\EventHandlers\StorageOnArrival")) k.SetValue(ours, "");
+        }
+        else
+        {
+            cu.DeleteSubKeyTree($@"{root}\Handlers\{ours}", false);
+            using var k = cu.OpenSubKey($@"{root}\EventHandlers\StorageOnArrival", true); k?.DeleteValue(ours, false);
+        }
+        foreach (var choice in new[] { "UserChosenExecuteHandlers", "EventHandlersDefaultSelection" })
+        {
+            using var k = cu.CreateSubKey($@"{root}\{choice}\StorageOnArrival");
+            var now = k.GetValue("") as string;
+            if (on ? string.IsNullOrEmpty(now) || now == windows : now == ours) k.SetValue("", on ? ours : windows);
+        }
     }
 
     [DllImport("shell32.dll")] private static extern void SHChangeNotify(int eventId, uint flags, IntPtr a, IntPtr b);

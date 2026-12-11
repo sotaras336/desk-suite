@@ -49,15 +49,34 @@ public static class FolderSizes
         });
     }
 
+    private static readonly ConcurrentDictionary<object, string> Walking = new();
+
+    internal static bool Counting => !Walking.IsEmpty;
+
+    /// Waits (briefly) until no count is still reading under this drive. Cancel first: Windows refuses an eject while one folder is open.
+    internal static void WaitUntilOff(string root) => SpinWait.SpinUntil(() => !Walking.Values.Any(p => p.StartsWith(root, StringComparison.OrdinalIgnoreCase)), 2000);
+
+    /// One folder open at a time, and cancel is looked at on every entry. (.NET's own recursive listing opens every subfolder as it finds it, thousands at
+    /// once on a big disk, and a cancel was only seen at the next file: a USB disk could not be ejected for as long as that lasted.)
     internal static long Measure(string path, CancellationToken ct)
     {
-        long total = 0;
+        long total = 0; var me = new object(); Walking[me] = path;
         try
         {
-            var opt = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };   // hidden files count; links are not followed
-            foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", opt)) { if (ct.IsCancellationRequested) break; try { total += f.Length; } catch { } }
+            var opt = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };   // hidden files count; links are not followed
+            var todo = new Stack<DirectoryInfo>(); todo.Push(new DirectoryInfo(path));
+            while (todo.Count > 0 && !ct.IsCancellationRequested)
+                try
+                {
+                    foreach (var e in todo.Pop().EnumerateFileSystemInfos("*", opt))
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        if (e is DirectoryInfo d) todo.Push(d); else try { total += ((FileInfo)e).Length; } catch { }
+                    }
+                }
+                catch { }
         }
-        catch { }
+        finally { Walking.TryRemove(me, out _); }
         return total;
     }
 }

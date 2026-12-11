@@ -101,6 +101,7 @@ public partial class MainWindow
             });
         return c;
     }
+    private static void RereadDrives() => Task.Run(() => { try { _drivesCache = ReadDrives(); DrivesChanged?.Invoke(); } catch { } });   // a disk was plugged in or pulled out
     internal static void PrewarmDrives() => Task.Run(() => { try { _drivesCache ??= ReadDrives(); } catch { } });
 
     private static List<(string Root, string Name, long Free, long Total)> ReadDrives()
@@ -176,9 +177,10 @@ public partial class MainWindow
                 m.Items.Add(MI("Open", "", () => Navigate(root), bold: true));
                 m.Items.Add(MI("Open in new tab", "", () => NewTab(root)));
                 m.Items.Add(MI("Open in Terminal", "", () => OpenTerminal(root)));
+                if (Eject.Can(root)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(root)));
                 m.Items.Add(new Separator());
                 m.Items.Add(MI("Properties", "", () => ShellOps.Properties(root, Hwnd)));
-                m.Items.Add(MI("Show more options", "", () => { _menuScreen = PointToScreen(e.GetPosition(this)); Dispatcher.BeginInvoke(() => ShowMoreOptions(new List<string> { root })); }));
+                _menuScreen = PointToScreen(e.GetPosition(this)); m.Items.Add(MoreMenu(new List<string> { root }));
                 m.IsOpen = true; e.Handled = true;
             };
             wrap.Children.Add(tile);

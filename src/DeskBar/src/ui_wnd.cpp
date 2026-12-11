@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ui.h"
+#include "flyout.h"
 void PreviewClose();   // app.h: the taskbar hover preview
 
 const wchar_t* kWndClass = L"DB3.Wnd";
@@ -115,6 +116,10 @@ static LRESULT CALLBACK WProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 Wnd* Wnd::From(HWND h) { return h ? (Wnd*)GetWindowLongPtrW(h, GWLP_USERDATA) : nullptr; }
 static std::vector<Wnd*> g_wnds;
 void InvalidateAllWnds() { for (auto* w : g_wnds) if (w->hwnd && IsWindowVisible(w->hwnd)) w->Invalidate(); }
+void ReRegisterTouchAll() {   // UI thread: test whether a fresh touch registration is what a DeskBar restart fixes (2026-11-27: restart stopped the touch resizes, Explorer restart did not)
+    int n = 0, ok = 0; for (auto* w : g_wnds) if (w->hwnd) { n++; RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_DEFAULT); if (RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_CLIENT)) ok++; }
+    Log(L"touch targeting registered afresh on %d of %d DeskBar windows", ok, n);
+}
 Wnd::Wnd() { root = new View(); root->wnd = this; g_wnds.push_back(this); }
 Wnd::~Wnd() {
     std::erase(g_wnds, this);
@@ -398,7 +403,7 @@ void TipShow(Wnd* w, View* v) {
 // ================= menu =================
 namespace {
 struct MenuWnd : Wnd {
-    UINT_PTR poll = 0; uint64_t outSince = 0; RECT anchor{}; std::vector<MenuItem> items; bool downSeen = false;
+    UINT_PTR poll = 0; uint64_t outSince = 0, until = 0; RECT anchor{}; std::vector<MenuItem> items; bool downSeen = false;
     MenuWnd() { noActivate = true; }
     ~MenuWnd() { if (poll) UiKillTimer(poll); }
 };
@@ -412,7 +417,7 @@ void MenuClose() {
     if (g_menu->poll) { UiKillTimer(g_menu->poll); g_menu->poll = 0; }
     g_menu->CancelInput(); if (g_menu->hwnd) ShowWindow(g_menu->hwnd, SW_HIDE);
 }
-void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float) {
+void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float, unsigned holdMs) {
     TipHide();
     POINT mid{(a.left + a.right) / 2, (a.top + a.bottom) / 2};
     HMONITOR mon = MonitorFromPoint(mid, MONITOR_DEFAULTTONEAREST); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi);
@@ -420,7 +425,7 @@ void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float) {
     MenuWnd& m = *g_menu; MenuClose();
     SetWindowPos(m.hwnd, nullptr, mid.x, mid.y, 10, 10, SWP_NOACTIVATE | SWP_NOZORDER); m.UpdateScale(); float sc = m.scale;
     m.items = std::move(items);
-    View* r = m.root; r->Clear(); r->lay = Lay::V; r->bg = SolidB(0x2C2C2C); r->borderW = 1; r->border = Col(0x434343); r->radius = 8; r->pad = Thick(0, 4, 0, 4); r->gap = 0;
+    View* r = m.root; r->Clear(); r->lay = Lay::V; r->bg = PanelBrush(); r->borderW = 1; r->border = Col(K::White, K::CardLine); r->radius = 8; r->pad = Thick(0, 4, 0, 4); r->gap = 0;
     float ts = TextScale(), wmax = 150;   // ts: Windows' Text size (Settings > Accessibility)
     for (auto& it : m.items) if (!it.sep) wmax = std::max(wmax, MeasureText(it.text, FText(14 * ts)).w + 12 + 12 + 16 + 12 + 14);
     wmax = std::min(wmax, 360.f * ts);
@@ -440,13 +445,14 @@ void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float) {
     if (y + ph > mi.rcMonitor.bottom - 4) y = mi.rcMonitor.bottom - ph - 4;
     x = std::clamp(x, (int)mi.rcMonitor.left + 4, std::max((int)mi.rcMonitor.left + 4, (int)mi.rcMonitor.right - pw - 4));
     SetWindowPos(m.hwnd, HWND_TOPMOST, x, y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    m.anchor = a; m.Relayout(); m.outSince = 0; m.downSeen = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
+    m.anchor = a; m.Relayout(); m.outSince = 0; m.until = holdMs ? Now() + holdMs : 0; m.downSeen = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
     m.poll = UiTimer(30, [] {
         if (!g_menu) return; MenuWnd& w = *g_menu; RECT wr; GetWindowRect(w.hwnd, &wr); POINT p; GetCursorPos(&p);
         RECT ar = w.anchor; InflateRect(&ar, 6, 6); bool inside = PtInRect(&wr, p) || PtInRect(&ar, p); bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000;
         if (down && !w.downSeen && !PtInRect(&wr, p)) { MenuClose(); return; }
         w.downSeen = down;
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { MenuClose(); return; }
+        if (w.until) { if (Now() > w.until) MenuClose(); return; }
         if (inside) w.outSince = 0; else if (!w.outSince) w.outSince = Now(); else if (Now() - w.outSince > 600) MenuClose();
     });
 }

@@ -135,7 +135,7 @@ public partial class MainWindow
             FileSystemEventHandler h = (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w && !_peerReload.IsEnabled) _peerReload.Start(); });
             w.Created += h; w.Deleted += h; w.Changed += h; w.Renamed += (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w && !_peerReload.IsEnabled) _peerReload.Start(); });
             w.Error += (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w) { ResetPeerWatcher(); _peerReload.Start(); } });
-            w.EnableRaisingEvents = true; _peerWatch = w;
+            w.EnableRaisingEvents = true; _peerWatch = w; WatchForRemoval(path);
         }
         catch { }
     }

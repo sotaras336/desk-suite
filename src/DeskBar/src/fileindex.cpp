@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "search.h"
+#include <dbt.h>
 #include <condition_variable>
 #include <functional>
 #include <thread>
@@ -252,25 +253,71 @@ void FreshLoad() {   // what was new when the bar last ran; time 0, so the first
         if (at != INVALID_FILE_ATTRIBUTES) FreshKeep(p, (at & FILE_ATTRIBUTE_DIRECTORY) != 0, 0);
     }
 }
-void WatchRoot(ws root) {
-    HANDLE h = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { Log(L"file index: can't watch %s (%lu)", root.c_str(), GetLastError()); return; }
+HANDLE OpenWatch(const ws& root) {
+    HANDLE h = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE) Log(L"file index: can't watch %s (%lu)", root.c_str(), GetLastError());
+    return h;
+}
+void WatchLoop(ws root, HANDLE h, HANDLE stop) {   // until the drive fails or `stop` is set; closes h
     std::vector<BYTE> buf(64 * 1024); if (root.back() != L'\\') root += L'\\';
+    OVERLAPPED o{}; o.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); HANDLE wait[2] = {o.hEvent, stop};
     for (;;) {
         DWORD got = 0;
-        if (!ReadDirectoryChangesW(h, buf.data(), (DWORD)buf.size(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, &got, nullptr, nullptr)) { Log(L"file index: stopped watching %s (%lu)", root.c_str(), GetLastError()); break; }
+        if (!ReadDirectoryChangesW(h, buf.data(), (DWORD)buf.size(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, nullptr, &o, nullptr)) { Log(L"file index: stopped watching %s (%lu)", root.c_str(), GetLastError()); break; }
+        if (WaitForMultipleObjects(stop ? 2 : 1, wait, FALSE, INFINITE) != WAIT_OBJECT_0) { CancelIo(h); GetOverlappedResult(h, &o, &got, TRUE); break; }
+        if (!GetOverlappedResult(h, &o, &got, FALSE)) { Log(L"file index: stopped watching %s (%lu)", root.c_str(), GetLastError()); break; }
         if (!got) { Log(L"file index: too many changes at once under %s, some wait for the next scan", root.c_str()); continue; }   // Windows dropped them
         for (auto* e = (FILE_NOTIFY_INFORMATION*)buf.data();; e = (FILE_NOTIFY_INFORMATION*)((BYTE*)e + e->NextEntryOffset)) {
             if (e->Action == FILE_ACTION_ADDED || e->Action == FILE_ACTION_RENAMED_NEW_NAME) FreshAdd(root + ws(e->FileName, e->FileNameLength / sizeof(wchar_t)));
             if (!e->NextEntryOffset) break;
         }
     }
-    CloseHandle(h);
+    CloseHandle(o.hEvent); CloseHandle(h);
+}
+void WatchRoot(ws root) { HANDLE h = OpenWatch(root); if (h != INVALID_HANDLE_VALUE) WatchLoop(root, h, nullptr); }
+// An open watch on a USB drive made Windows refuse to eject it ("DeskBar.exe stopped the removal", 10 Dec). Windows asks the holder of a handle
+// first (DBT_DEVICEQUERYREMOVE): the watch is closed then, and opened again if the eject fails or the drive comes back. All on one thread.
+struct DriveWatch { ws root; HANDLE stop; HDEVNOTIFY note; std::thread t; };
+std::vector<std::unique_ptr<DriveWatch>> g_watches;
+void StopWatch(DriveWatch& d) { if (d.t.joinable()) { SetEvent(d.stop); d.t.join(); CloseHandle(d.stop); } }
+void DropWatch(size_t i) { StopWatch(*g_watches[i]); if (g_watches[i]->note) UnregisterDeviceNotification(g_watches[i]->note); g_watches.erase(g_watches.begin() + i); }
+void StartWatch(HWND wnd, const ws& root) {
+    for (size_t i = g_watches.size(); i--;) if (EqI(g_watches[i]->root, root)) DropWatch(i);
+    HANDLE h = OpenWatch(root); if (h == INVALID_HANDLE_VALUE) return;
+    auto d = std::make_unique<DriveWatch>(); d->root = root; d->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    DEV_BROADCAST_HANDLE f{}; f.dbch_size = sizeof f; f.dbch_devicetype = DBT_DEVTYP_HANDLE; f.dbch_handle = h;
+    d->note = RegisterDeviceNotificationW(wnd, &f, DEVICE_NOTIFY_WINDOW_HANDLE);
+    d->t = std::thread([root, h, stop = d->stop] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); WatchLoop(root, h, stop); });
+    g_watches.push_back(std::move(d));
+}
+LRESULT CALLBACK DriveProc(HWND wnd, UINT m, WPARAM w, LPARAM l) {
+    if (m != WM_DEVICECHANGE || !l) return DefWindowProcW(wnd, m, w, l);
+    auto* hdr = (DEV_BROADCAST_HDR*)l;
+    if (hdr->dbch_devicetype == DBT_DEVTYP_HANDLE) {
+        HDEVNOTIFY note = ((DEV_BROADCAST_HANDLE*)l)->dbch_hdevnotify;
+        for (size_t i = 0; i < g_watches.size(); i++) {
+            if (g_watches[i]->note != note) continue;
+            ws root = g_watches[i]->root;
+            if (w == DBT_DEVICEQUERYREMOVE || w == DBT_DEVICEREMOVEPENDING) { StopWatch(*g_watches[i]); Log(L"file index: let go of %s (it is being removed)", root.c_str()); }
+            else if (w == DBT_DEVICEREMOVECOMPLETE) DropWatch(i);
+            else if (w == DBT_DEVICEQUERYREMOVEFAILED) StartWatch(wnd, root);
+            break;
+        }
+    } else if (hdr->dbch_devicetype == DBT_DEVTYP_VOLUME && w == DBT_DEVICEARRIVAL) {   // a drive plugged in while the bar runs
+        DWORD mask = ((DEV_BROADCAST_VOLUME*)l)->dbcv_unitmask;
+        for (auto& r : Roots()) if (mask & (1u << (towupper(r[0]) - L'A'))) StartWatch(wnd, r);
+    }
+    return TRUE;
 }
 // Every fixed or removable drive, whole (projects live in C:\ too); what changes all the time there (Windows, Program Files, app data) is left out by FreshSkip.
 void FreshStart() {
     FreshLoad();
-    for (auto& r : Roots()) std::thread([r] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); WatchRoot(r); }).detach();
+    std::thread([] {   // its own hidden top-level window: a message-only one does not hear that a drive arrived
+        WNDCLASSW wc{}; wc.lpfnWndProc = DriveProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"DB3.Drives"; RegisterClassW(&wc);
+        HWND wnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+        for (auto& r : Roots()) StartWatch(wnd, r);
+        MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+    }).detach();
 }
 void FreshPrune() {   // a scan that started at g_scanStart has everything older than that
     uint64_t s = g_scanStart; if (!s) return; std::lock_guard<std::mutex> l(g_fmu); if (std::erase_if(g_fresh, [&](const Fresh& f) { return f.t < s; })) g_freshDirty = true;

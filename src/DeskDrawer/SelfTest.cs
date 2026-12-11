@@ -108,6 +108,21 @@ public static partial class SelfTest
                 Check("shell menu as data (themed 'more options')", sess != null && named >= 4, $"({named} items, {sub} submenus, {icons} icons: " + string.Join(", ", sess?.Items.Where(x => !x.Separator).Take(8).Select(x => x.Text) ?? Array.Empty<string>()) + ")");
             }
 
+            ShellMenu.WarmUp(); for (int i = 0; i < 200 && ShellMenu.FolderSample == null; i++) Thread.Sleep(100);
+            var send = ShellMenu.FileSample?.FirstOrDefault(x => x.Text == "Send to")?.Children?.FirstOrDefault(x => !x.Separator);
+            Check("More options: Windows entries are read ahead and found by name", ShellMenu.FileSample != null && ShellMenu.FolderSample != null && send != null && ShellMenu.Find(ShellMenu.FileSample, new[] { "send to", send.Text }) == send && ShellMenu.Find(ShellMenu.FileSample, new[] { "no such entry" }) == null, $"({ShellMenu.FileSample?.Count(x => !x.Separator)} for a file: " + string.Join(", ", ShellMenu.FileSample?.Where(x => !x.Separator).Select(x => x.Text) ?? Array.Empty<string>()) + ")");
+
+            using (var run = ShellMenu.OpenAsync(IntPtr.Zero, new[] { f1 }, false).Result)
+            {
+                var shortcut = run == null ? null : ShellMenu.Find(run.Items, new[] { "Create shortcut" });
+                int before = Directory.GetFiles(Path.GetDirectoryName(f1)!, "*.lnk").Length;
+                if (shortcut != null) run!.Invoke(shortcut.Id, 0, 0);
+                for (int i = 0; i < 100 && Directory.GetFiles(Path.GetDirectoryName(f1)!, "*.lnk").Length == before; i++) { var wait = new System.Windows.Threading.DispatcherFrame(); var tick = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) }; tick.Tick += (_, _) => { tick.Stop(); wait.Continue = false; }; tick.Start(); System.Windows.Threading.Dispatcher.PushFrame(wait); }   // keep pumping: the shell calls back into this thread
+                Check("More options: an entry picked by name runs (Create shortcut)", Directory.GetFiles(Path.GetDirectoryName(f1)!, "*.lnk").Length == before + 1, $"(entry found {shortcut != null}, file there {File.Exists(f1)}, id {shortcut?.Id})");
+            }
+
+            Check("submenus: the preferred side when both fit, else the side with room", !MainWindow.SubmenuGoesRight(900, 900, 600, false) && MainWindow.SubmenuGoesRight(100, 1500, 600, false) && !MainWindow.SubmenuGoesRight(1500, 100, 600, true) && MainWindow.SubmenuGoesRight(200, 300, 600, false));
+            Check("More options: OneDrive entries only inside a OneDrive folder", Environment.GetEnvironmentVariable("OneDrive") is not { Length: > 0 } od || MainWindow.InOneDrive(Path.Combine(od, "x.txt")) && !MainWindow.InOneDrive(od + "x.txt") && !MainWindow.InOneDrive(f1));
             var kinds = ShellNew.ReadNow();
             Check("New menu types from the registry", kinds.Count >= 3 && kinds.Any(k => k.Ext == ".txt"), $"({kinds.Count}: {string.Join(", ", kinds.Take(8).Select(k => k.Name))}...)");
             if (kinds.FirstOrDefault(k => k.Ext == ".zip") is { } zk)
@@ -187,6 +202,8 @@ public static partial class SelfTest
             Theme.Load("nonsense"); string broken = Theme.Current.Id; Theme.Load("x:40"); string broken2 = Theme.Current.Id; Theme.Load(""); string none = Theme.Current.Id;
             Check("colours: a broken theme name falls back to Blue, as in DeskBar (no theme at all: Black)", broken == "blue" && broken2 == "blue" && none == "black", $"{broken} {broken2} {none}");
             Check("colour picker: the colour and the fade are rounded as DeskBar rounds them", Theme.ColourId(0.25, null, true, 199.6, 39.5, 100) == "custom:200:40" && Theme.ColourId(0.25, null, true, 200.4, 0.4, 100) == "custom:200:0", Theme.ColourId(0.25, null, true, 199.6, 39.5, 100));
+            Check("colour picker: softness and the fade colour go into the id, as DeskBar writes them", Theme.ColourId(0.25, null, true, 200, 40, 100, 30, -1) == "custom:200:40:100:100:30:-1" && Theme.ColourId(0.25, null, true, 200, 40, 100, 0, 90) == "custom:200:40:100:100:0:90", Theme.ColourId(0.25, null, true, 200, 40, 100, 30, 90));
+            Check("colour picker: match my wallpaper picks the nearest colour, none for a grey picture", Theme.ThemeForPixels(new byte[] { 40, 30, 200, 255 }) == "red" && Theme.ThemeForPixels(new byte[] { 128, 128, 128, 255 }) == null, Theme.ThemeForPixels(new byte[] { 40, 30, 200, 255 }) ?? "none");
             bool ends = Theme.ColourId(0.05, null, true, 200, 30, 100) == "white" && Theme.ColourId(0.95, "blue", false, 200, 30, 100) == "black";
             bool named = Theme.ColourId(0.25, "blue", false, 205, 40, 100) == "blue:40" && Theme.ColourId(0.25, "blue", true, 200, 0, 100) == "custom:200:0" && Theme.ColourId(0.25, null, true, 200, 40, 80) == "custom:200:40:80:100";
             Check("colour picker: the ids it makes (black and white ends, a ready-made colour with a fade, a custom one)", ends && named, Theme.ColourId(0.25, null, true, 200, 40, 80));
@@ -240,6 +257,7 @@ public static partial class SelfTest
             finally { try { Directory.Delete(d, true); } catch { } }
         }
         IndexSearchTest(Check);
+        Check("eject: never offered for the Windows drive or a folder", !Eject.Can(Path.GetPathRoot(Environment.SystemDirectory)!) && !Eject.Can(Path.GetTempPath()));
         foreach (var (n, ok, d) in LaunchCheck.Checks("deskdrawer", 1)) Check(n, ok, d);   // the Settings button's way to the Desk settings window (LaunchCheck.cs)
         sb.AppendLine($"{fail} failure(s)");
         File.WriteAllText(reportFile, sb.ToString());

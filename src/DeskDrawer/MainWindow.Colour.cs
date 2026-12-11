@@ -93,9 +93,10 @@ public partial class MainWindow
         string before = Theme.FullId; bool ok = false;
         // a ready-made colour keeps its exact look until the colour bar is moved; the fade then rides on top of it ("blue:40")
         string? baseId = Theme.Current.Kind == 0 && !Theme.Current.Id.StartsWith("custom:") ? Theme.Current.Id : null; bool moved = false;
-        var cur = Theme.Current;
+        var cur = Theme.Current; string? picked = null;   // picked: a ready-made colour, the accent or the wallpaper's
+        double startFadeHue = Theme.FadeHue, fadeHue = startFadeHue;
         double hue = cur.Kind != 0 ? 300 : cur.Hue >= 0 ? cur.Hue : 205, t0 = Theme.LightStart(cur);
-        var win = new Window { Title = "Custom colour", Owner = this, Width = 440, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
+        var win = new Window { Title = "Custom colour", Owner = _settingsWin ?? (Window)this, Width = 440, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, MaxHeight = SystemParameters.WorkArea.Height - 40 };
         win.SetResourceReference(BackgroundProperty, "MenuBg");
         win.SourceInitialized += (_, _) => { int dark = Theme.IsLight ? 0 : 1; DwmSetWindowAttribute(new WindowInteropHelper(win).Handle, 20, ref dark, 4); };
 
@@ -103,7 +104,8 @@ public partial class MainWindow
 
         var sp = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         sp.Children.Add(Label("Pick a colour", 16, "Fg", FontWeights.SemiBold, margin: new Thickness(0, 0, 0, 12)));
-        var preview = new Border { Height = 56, CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 0, 0, 12) };
+        var previewName = new TextBlock { Foreground = Brushes.White, FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 16, 0) };
+        var preview = new Border { Height = 56, CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 0, 0, 12), Child = previewName };
         sp.Children.Add(preview);
 
         var card = new StackPanel(); sp.Children.Add(new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 14), Background = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255)), Child = card });
@@ -115,8 +117,18 @@ public partial class MainWindow
         fadeBox.Children.Add(Head("Fade", out var fadeHint));
         var fadeBar = new GradBar(100, Theme.Grad > 0 ? Theme.Grad : 0) { Sample = f => f < 1 ? Base() : Theme.Shift(Base(), f, 0.002) };
         fadeBox.Children.Add(fadeBar);
+        Color Hued(double h, double sat = 1, double softness = 0, uint rgb = 0x4CC2FF) => Theme.ColFor(new ThemeDef("", "", h % 360, false, 0, sat, 1, softness), rgb);
+        var rainbow = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+        for (int h = 0; h <= 360; h += 20) rainbow.GradientStops.Add(new GradientStop(Hued(h), h / 360.0));
+        fadeBox.Children.Add(Head("Fade colour", out var fadeColourHint));
+        var fadeColourBar = new GradBar(359, fadeHue >= 0 ? fadeHue : (hue + 330) % 360) { Sample = h => Hued(h), Track = rainbow };
+        fadeBox.Children.Add(fadeColourBar);
+        card.Children.Add(Head("Saturation", out var satHint)); satHint.Text = "grey to vivid";
+        var satBar = new GradBar(100, cur.Sat * 100); card.Children.Add(satBar);
+        card.Children.Add(Head("Softness", out var softHint)); softHint.Text = "deep to pastel";
+        var softBar = new GradBar(100, cur.Softness * 100); card.Children.Add(softBar);
 
-        string Id() => Theme.ColourId(light.T, baseId, moved, pad.Hue, fadeBar.Value, pad.Sat);
+        string Id() => picked ?? Theme.ColourId(light.T, baseId, moved, pad.Hue, fadeBar.Value, pad.Sat, softBar.Value, fadeHue);
         void Refresh()
         {
             double f = fadeBar.Value; int z = LightZone(light.T); bool plain = z != 0;
@@ -124,23 +136,65 @@ public partial class MainWindow
             fadeHint.Text = f >= 1 ? (int)f + "% lighter on the right" : "off";
             preview.Background = new LinearGradientBrush(Base(), f >= 1 && !plain ? Theme.Shift(Base(), f, 0.002) : Base(), 0);
             fadeBar.Track = new LinearGradientBrush(Base(), Theme.Shift(Base(), 100, 0.002), 0);
+            previewName.Text = Theme.Current.Name + (f >= 1 && !plain ? $", {(int)f}% fade" : "");
+            fadeColourHint.Text = fadeHue < 0 ? "a lighter shade" : "your pick";
+            satBar.Sample = v => Hued(pad.Hue, v / 100); satBar.Track = new LinearGradientBrush(Hued(pad.Hue, 0), Hued(pad.Hue), 0);
+            softBar.Sample = v => Hued(pad.Hue, pad.Sat / 100, v / 100, 0x1257B8); softBar.Track = new LinearGradientBrush(softBar.Sample(0), softBar.Sample(100), 0);
             Color Surface(double val) => Theme.ColFor(new ThemeDef("", "", pad.Hue, false, 0, pad.Sat / 100, val), 0x1257B8);
             light.Tint(Theme.ColFor(new ThemeDef("", "", pad.Hue, false, 0, pad.Sat / 100, 1), 0x4CC2FF));
             pad.Surface = Surface(1); light.Surface = z == 2 ? Colors.White : z == 1 ? Color.FromRgb(10, 10, 10) : Surface(LightVal(light.T));
-            pad.Place(); light.Place(); fadeBar.Place();
+            pad.Place(); light.Place(); fadeBar.Place(); fadeColourBar.Place(); satBar.Place(); softBar.Place();
         }
-        pad.Changed += () => { moved = true; PreviewTheme(Id()); Refresh(); }; light.Changed += () => { moved = true; PreviewTheme(Id()); Refresh(); };
+        pad.Changed += () => { moved = true; satBar.Value = pad.Sat; PreviewTheme(Id()); Refresh(); }; light.Changed += () => { moved = true; PreviewTheme(Id()); Refresh(); };
         fadeBar.Changed += () => { PreviewTheme(Id()); Refresh(); };
+        satBar.Changed += () => { moved = true; pad.Sat = satBar.Value; PreviewTheme(Id()); Refresh(); };
+        softBar.Changed += () => { moved = true; PreviewTheme(Id()); Refresh(); };
+        fadeColourBar.Changed += () => { moved = true; fadeHue = fadeColourBar.Value; PreviewTheme(Id()); Refresh(); };
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         Button Btn(string text, Action act) { var b = new Button { Content = new TextBlock { Text = text, Margin = new Thickness(6, 0, 6, 0) }, Style = (Style)FindResource("Cmd"), Margin = new Thickness(6, 0, 0, 0) }; b.Click += (_, _) => act(); return b; }
         buttons.Children.Add(Btn("Cancel", () => win.Close()));
         buttons.Children.Add(Btn("Use this colour", () => { ok = true; win.Close(); }));
         sp.Children.Add(buttons);
-        win.Content = sp;
+
+        // ready-made colours and the two shortcuts: one click uses it, as in DeskBar
+        void Use(string id) { picked = id; ok = true; win.Close(); }
+        sp.Children.Add(Label("Ready-made", 13, "Fg", FontWeights.SemiBold, margin: new Thickness(0, 14, 0, 6)));
+        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5 };
+        foreach (var t in Theme.All)
+        {
+            var th = t;
+            var dot = new Ellipse { Width = 36, Height = 36, Fill = new LinearGradientBrush(Theme.ColFor(th, 0x003D91), Theme.ColFor(th, 0x4CC2FF), 45), Stroke = cur.Id == th.Id ? Brushes.White : null, StrokeThickness = 3 };
+            var name = Label(th.Name, 12, "Fg"); name.HorizontalAlignment = HorizontalAlignment.Center; name.Margin = new Thickness(0, 4, 0, 0);
+            var tile = new Button { Content = new StackPanel { Children = { dot, name } }, Style = (Style)FindResource("Cmd"), Height = double.NaN, Padding = new Thickness(0, 6, 0, 6) };
+            System.Windows.Automation.AutomationProperties.SetName(tile, th.Name);
+            tile.Click += (_, _) => Use(th.Id); grid.Children.Add(tile);
+        }
+        sp.Children.Add(grid);
+        var shortcuts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        if (Theme.WindowsAccentHue() != null) shortcuts.Children.Add(Btn("Windows accent", () => Use("accent")));
+        shortcuts.Children.Add(Btn("Match my wallpaper", () => { if (WallpaperThemeId() is { } w) Use(w); else previewName.Text = "Your wallpaper has no strong colour to match"; }));
+        sp.Children.Add(shortcuts);
+        win.Content = new ScrollViewer { Content = sp, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         win.Closed += (_, _) => { if (ok) SetTheme(Id()); else PreviewTheme(before); };
         PreviewTheme(Id()); Refresh();
         win.ShowDialog();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern bool SystemParametersInfoW(uint action, uint n, System.Text.StringBuilder value, uint flags);
+
+    private static string? WallpaperThemeId()
+    {
+        var path = new System.Text.StringBuilder(260);
+        if (!SystemParametersInfoW(0x73 /* SPI_GETDESKWALLPAPER */, 260, path, 0) || path.Length == 0) return null;
+        try
+        {
+            var img = new System.Windows.Media.Imaging.BitmapImage(); img.BeginInit(); img.UriSource = new Uri(path.ToString()); img.DecodePixelWidth = 160; img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; img.EndInit();
+            var bgra = new System.Windows.Media.Imaging.FormatConvertedBitmap(img, PixelFormats.Bgra32, null, 0);
+            var px = new byte[bgra.PixelWidth * bgra.PixelHeight * 4]; bgra.CopyPixels(px, bgra.PixelWidth * 4, 0);
+            return Theme.ThemeForPixels(px);
+        }
+        catch { return null; }   // a wallpaper file that is gone or in a format Windows can't read here
     }
 
     /// A setting changed in the Desk settings window (DeskBar's): "Key=value", applied the same way our own switches do it.

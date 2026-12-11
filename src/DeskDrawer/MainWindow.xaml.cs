@@ -31,14 +31,14 @@ public partial class MainWindow : Window
     private string _sortKey = "Name"; private bool _sortAsc = true;
     private static readonly string[] ColumnNames = { "Name", "Date modified", "Type", "Size" };
 
-    private void OnDrivesChanged() => Dispatcher.BeginInvoke(() => { if (_tab?.Current is ThisPcTag or HomeTag && !_tab.Loading) ShowHome(); });
+    private void OnDrivesChanged() => Dispatcher.BeginInvoke(() => { SyncTreeDrives(); if (_tab?.Current is ThisPcTag or HomeTag && !_tab.Loading) ShowHome(); });
 
     public MainWindow() : this(null) { }
     public MainWindow(PickRequest? pick)
     {
         _pick = pick; PrewarmDrives();
         InitializeComponent();
-        DrivesChanged += OnDrivesChanged; Closed += (_, _) => DrivesChanged -= OnDrivesChanged;
+        DrivesChanged += OnDrivesChanged; Closed += (_, _) => DrivesChanged -= OnDrivesChanged; Closed += (_, _) => StopWatchingForRemoval();
         Wheel.Speed = _settings.ScrollSpeed; Wheel.Attach(HomePane); Tree.Loaded += (_, _) => { if (FindScroll(Tree) is { } ts) Wheel.Attach(ts); };   // scroll by the wheel's own movement (a touchpad flew)
         HomePane.PreviewMouseLeftButtonUp += (_, _) => _cardClickAt = Environment.TickCount64;   // a click on a card of Home / This PC / Quick access / Recent: see SwallowCardContinuation
         BuildCommandBar(); Activated += (_, _) => { UpdateCommands(); SyncCut(); };   // the clipboard may have changed while we were in the background
@@ -63,7 +63,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) => { if (App.SnapshotFile == null && App.UiTest == null && _pick == null) ScreenFit.Apply(this); };   // sized above from the MAIN screen: keep it inside the screen it actually opened on
         DpiChanged += (_, _) => ThumbsSoon();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
         MouseMove += (_, _) => MaxBtn.Tag = null;   // back in the client area: no longer over the (hit-test) maximise button
-        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)); };
+        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(); };
         Closing += (_, e) => { if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } };
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewMouseDown += (_, e) => { if (e.ChangedButton == MouseButton.XButton1) { GoBack(); e.Handled = true; } else if (e.ChangedButton == MouseButton.XButton2) { GoForward(); e.Handled = true; } };   // the mouse's back / forward buttons
@@ -132,6 +132,8 @@ public partial class MainWindow : Window
     private IntPtr CaptionHook(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
         const int WM_NCHITTEST = 0x84, WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONUP = 0xA2, HTMAXBUTTON = 9, WM_MOUSEACTIVATE = 0x21, WM_CAPTURECHANGED = 0x215, WM_LBUTTONUP = 0x202;
+        if (msg == 0x219 /*WM_DEVICECHANGE*/ && w.ToInt64() is 0x8000 or 0x8004 /*a disk arrived or left*/) RereadDrives();
+        if (msg == 0x219 && w.ToInt64() is 0x8001 /*may I remove it?*/ or 0x8004) DriveLeaving(l);   // MainWindow.Removal.cs
         if (msg == 0x112 /*WM_SYSCOMMAND*/ && _pick != null && (w.ToInt64() & 0xFFF0) == 0xF020 /*SC_MINIMIZE*/) { handled = true; return IntPtr.Zero; }   // a picker is never minimised (see PickInit)
         if (msg == WM_MOUSEACTIVATE) { if (OnMouseActivate(l, out var answer)) { handled = true; return answer; } }   // see MainWindow.DragBehind.cs
         else if (msg == WM_LBUTTONUP && _lazyPress) Dispatcher.BeginInvoke(() => EndLazyPress(true));   // after WPF has handled the release itself; a release WPF never routes (no capture) still ends the press
@@ -168,9 +170,9 @@ public partial class MainWindow : Window
         {
             var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             t.Tick += (_, _) => { t.Stop();
+                if (App.SplitFolder != null) { SetSplit(true); if (_partner != null) NavigateTab(_partner, App.SplitFolder, push: true); }
                 if (App.SelectName != null && _tab.Entries?.FirstOrDefault(x => x.Name == App.SelectName) is { } sn) { List.SelectedItems.Clear(); List.SelectedItems.Add(sn); }
-                if (App.ShowMore && _tab.Entries is { Count: > 0 }) { List.SelectedItems.Clear(); List.SelectedItems.Add(_tab.Entries.First(x => !x.IsDir)); _menuScreen = PointToScreen(new Point(300, 200)); ShowMoreOptions(Sel().Select(x => x.FullPath).ToList()); }
-                else if (App.ShowMenu) { if (_tab.Entries is { Count: > 0 } && !App.BgMenu) { List.SelectedItems.Clear(); List.SelectedItems.Add(_tab.Entries[0]); } ShowMenu(); } var t2 = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) }; t2.Tick += (_, _) => { t2.Stop(); Snapshot(App.SnapshotFile); Application.Current.Shutdown(); }; t2.Start(); };
+                if (App.ShowMenu) { if (_tab.Entries is { Count: > 0 } && !App.BgMenu) { List.SelectedItems.Clear(); List.SelectedItems.Add(_tab.Entries[0]); } ShowMenu(); } var t2 = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) }; t2.Tick += (_, _) => { t2.Stop(); Snapshot(App.SnapshotFile); Application.Current.Shutdown(); }; t2.Start(); };
             t.Start();
         }
     }
@@ -207,7 +209,7 @@ public partial class MainWindow : Window
         SharedIndex.Release();   // the map of DeskBar's file list goes back to the system while we sleep
         SetSplit(false); _tabs.Clear(); _tab = new TabState();
         List.ItemsSource = null; HomeContent.Children.Clear();
-        _watch?.Dispose(); _watch = null; _reload.Stop(); _previewTimer.Stop();
+        _watch?.Dispose(); _watch = null; _reload.Stop(); _previewTimer.Stop(); StopWatchingForRemoval();
         // The lists are freed, but the working set is NOT emptied any more: that pushed every page of WPF and of our own code out too, and when Windows had since
         // reused that memory the next open read it all back from disk (the "sometimes takes a few seconds"). Windows trims a hidden app by itself if it needs the room.
         Dispatcher.BeginInvoke(() => GC.Collect(2, GCCollectionMode.Forced, true, true), DispatcherPriority.ApplicationIdle);   // not Aggressive: that also handed the freed memory back to Windows, and the next Save / Open picker (same process) paid to fetch it again
@@ -896,7 +898,7 @@ public partial class MainWindow : Window
             // Windows dropped changes (too many at once) or lost the folder (a drive unplugged, a share gone): the list may be out of date, so read it again and watch afresh.
             // Without this the folder silently stopped updating.
             w.Error += (_, _) => Dispatcher.BeginInvoke(() => { if (_watch == w) { ResetWatcher(); FolderChanged(); } });
-            w.EnableRaisingEvents = true; _watch = w;
+            w.EnableRaisingEvents = true; _watch = w; WatchForRemoval(path);
         }
         catch { }
     }
@@ -1381,38 +1383,93 @@ public partial class MainWindow : Window
             AddItemExtras(items, sel);
             items.Add(new Separator());
             var paths = sel.Select(x => x.FullPath).ToList();
-            items.Add(MI("Show more options", "", () => Dispatcher.BeginInvoke(() => ShowMoreOptions(paths))));   // after this menu has closed
+            items.Add(MoreMenu(paths));
         }
         m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
     }
 
-    /// "Show more options": the Windows menu for these files (7-Zip, Git, Send to, Open with...), read from the shell and drawn in DeskDrawer's own theme.
-    /// Picking an entry still runs it through the shell, so every extension behaves as in File Explorer.
-    private async void ShowMoreOptions(List<string> paths)
+    /// Entries DeskDrawer's own menu already has.
+    private static readonly HashSet<string> OwnEntries = new(StringComparer.OrdinalIgnoreCase)
+    { "Open", "Open in new tab", "Open in new window", "Open in DeskDrawer", "Open with...", "Open with…", "Open in Terminal", "Cut", "Copy", "Paste", "Delete", "Rename", "Copy as path", "Properties" };
+
+    /// "More options": the Windows and other apps' entries (Send to, Share, OneDrive, antivirus...) as a submenu that is there at once.
+    private MenuItem MoreMenu(List<string> paths)
     {
-        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0; var hwnd = Hwnd;
-        var wait = Task.Delay(300); var building = ShellMenu.OpenAsync(hwnd, paths, shift);   // built off the UI thread: the shell extensions take a while
-        if (await Task.WhenAny(building, wait) != building) Flash("Loading the Windows menu...");
-        ShellMenu.Session? session; try { session = await building; } catch { session = null; }
-        if (session == null) { ShellMenu.Show(this, paths, _menuScreen); return; }   // could not read it: fall back to Windows' own popup
-        var m = new ContextMenu(); _lastMenu = m;
-        int x = (int)_menuScreen.X, y = (int)_menuScreen.Y;
-        void Fill(ItemCollection into, List<ShellMenu.ShellEntry> entries)
+        var more = MI("More options", "\uE712", () => { });
+        void Fill(ItemCollection into, List<ShellMenu.ShellEntry> entries, string[] trail)
         {
             foreach (var e in entries)
             {
-                if (e.Separator) { into.Add(new Separator()); continue; }
-                var mi = new MenuItem { Header = e.Text, InputGestureText = e.Gesture, IsEnabled = !e.Disabled, FontWeight = e.Default ? FontWeights.SemiBold : FontWeights.Normal };
+                if (e.Separator) { if (into.Count > 0 && into[^1] is not Separator) into.Add(new Separator()); continue; }
+                if (e.Disabled || (trail.Length == 0 && OwnEntries.Contains(e.Text)) || into.OfType<MenuItem>().Any(x => Equals(x.Header, e.Text))) continue;
+                var names = trail.Append(e.Text).ToArray(); var mi = new MenuItem { Header = e.Text };
                 if (e.Icon != null) mi.Icon = new Image { Source = e.Icon, Width = 16, Height = 16, Stretch = Stretch.Uniform };
-                else if (e.Checked) { var c = new TextBlock { Text = "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13 }; c.SetResourceReference(TextBlock.ForegroundProperty, "Accent"); mi.Icon = c; }
-                if (e.Children != null) Fill(mi.Items, e.Children);
-                else { uint id = e.Id; mi.Click += (_, _) => session.Invoke(id, x, y, ex => Dispatcher.BeginInvoke(() => MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning))); }
+                if (e.Children != null) { Fill(mi.Items, e.Children, names); KeepSide(mi); } else mi.Click += (_, _) => RunWindowsEntry(paths, names);
                 into.Add(mi);
             }
         }
-        Fill(m.Items, session.Items);
-        m.Closed += (_, _) => Dispatcher.BeginInvoke(() => session.Dispose(), DispatcherPriority.Background);   // after the click has been handled
-        m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
+        if ((paths.All(Directory.Exists) ? ShellMenu.FolderSample : ShellMenu.FileSample) is { } sample) Fill(more.Items, sample, Array.Empty<string>());
+        if (paths.All(InOneDrive))   // OneDrive's own two: the sample file isn't in OneDrive, so they are not among the entries read ahead
+        {
+            if (more.Items.Count > 0 && more.Items[^1] is not Separator) more.Items.Add(new Separator());
+            bool kept = paths.All(p => (File.Exists(p) || Directory.Exists(p)) && ((int)File.GetAttributes(p) & 0x80000) != 0);   // FILE_ATTRIBUTE_PINNED
+            more.Items.Add(MI("Always keep on this device", kept ? Check : "", () => RunWindowsEntry(paths, new[] { "Always keep on this device" })));
+            more.Items.Add(MI("Free up space", "", () => RunWindowsEntry(paths, new[] { "Free up space" })));
+        }
+        KeepSide(more);
+        return more;
+    }
+
+    /// Which side a submenu opens on. WPF sends every level to the side Windows prefers (left, with the right-handed setting), so when "More options" only
+    /// fitted on the right, "Open with" went left again, on top of the first menu. Now a third menu carries on the way the second one went, and the
+    /// second one only takes a side that has room for both.
+    private void KeepSide(MenuItem mi) => mi.Loaded += (_, _) =>
+    {
+        var parent = ItemsControl.ItemsControlFromItemContainer(mi) as MenuItem;
+        if (parent == null && !mi.Items.OfType<MenuItem>().Any(x => x.HasItems)) return;   // nothing opens beyond it: WPF's own choice is fine
+        if (mi.Template.FindName("PART_Popup", mi) is not System.Windows.Controls.Primitives.Popup popup) return;
+        popup.Placement = System.Windows.Controls.Primitives.PlacementMode.Custom; popup.HorizontalOffset = popup.VerticalOffset = 0;
+        popup.CustomPopupPlacementCallback = (size, target, _) =>
+        {
+            double x = mi.PointToScreen(new Point()).X; bool right;
+            if (parent != null) right = x > parent.PointToScreen(new Point()).X;
+            else
+            {
+                var mon = new SMon { Size = System.Runtime.InteropServices.Marshal.SizeOf<SMon>() }; SideMonitorInfo(SideMonitor(Hwnd, 2), ref mon);
+                right = SubmenuGoesRight(x - mon.Work.L, mon.Work.R - (x + target.Width), size.Width * 1.9, !SystemParameters.MenuDropAlignment);   // 1.9: this menu and a narrower one after it
+            }
+            var r = new System.Windows.Controls.Primitives.CustomPopupPlacement(new Point(target.Width - 6, -8), System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal);
+            var l = new System.Windows.Controls.Primitives.CustomPopupPlacement(new Point(6 - size.Width - 16 * System.Windows.Media.VisualTreeHelper.GetDpi(mi).DpiScaleX, -8), System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal);   // 16: the shadow margins, which size leaves out
+            return right ? new[] { r, l } : new[] { l, r };
+        };
+    };
+
+    /// The preferred side if both menus fit there, else the other if they fit there, else whichever has more room.
+    internal static bool SubmenuGoesRight(double roomLeft, double roomRight, double need, bool preferRight)
+    {
+        if ((preferRight ? roomRight : roomLeft) >= need) return preferRight;
+        if ((preferRight ? roomLeft : roomRight) >= need) return !preferRight;
+        return roomRight > roomLeft;
+    }
+
+    internal static bool InOneDrive(string path) => new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" }
+        .Any(v => Environment.GetEnvironmentVariable(v) is { Length: > 0 } root && path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+
+    /// Runs one of those entries: now the real Windows menu for these files is built (in the background) and the entry of that name is picked in it.
+    private async void RunWindowsEntry(List<string> paths, string[] names)
+    {
+        int x = (int)_menuScreen.X, y = (int)_menuScreen.Y;
+        void Failed(Exception ex) => Dispatcher.BeginInvoke(() => MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning));
+        try
+        {
+            var building = ShellMenu.OpenAsync(Hwnd, paths, false);
+            if (await Task.WhenAny(building, Task.Delay(300)) != building) Flash(names[^1] + "…");
+            var session = await building;
+            if (session != null && ShellMenu.Find(session.Items, names) is { } e) session.Invoke(e.Id, x, y, Failed);
+            else Flash("\"" + names[^1] + "\" isn't available for this");
+            session?.Dispose();   // queued behind the command on the same thread
+        }
+        catch (Exception ex) { Failed(ex); }
     }
 
     private void List_RightDown(object s, MouseButtonEventArgs e)
@@ -1631,17 +1688,31 @@ public partial class MainWindow : Window
         _quick = quick; RefreshPins();   // swap the standard six for what is pinned in File Explorer's Quick access
 
         var pc = Node("This PC", ThisPcTag, "", false);
-        foreach (var d in DriveInfo.GetDrives())
+        _pc = pc; SyncTreeDrives();
+        pc.IsExpanded = true; Tree.Items.Add(pc);
+        Task.Run(() => { try { return Mtp.Devices(); } catch { return new List<string>(); } }).ContinueWith(t => Dispatcher.BeginInvoke(() =>   // phones: no drive letter; found in the background, their folders open in the main view
+        { foreach (var dev in t.Result) pc.Items.Add(Node(dev, Mtp.Tag + dev, "", lazy: false)); }));
+    }
+
+    private TreeViewItem? _pc;
+
+    /// The drive letters under This PC, in step with what is plugged in now (the tree used to be filled once, at start, so a disk plugged in later never showed).
+    /// Nodes already there are kept, so open ones stay open; phones stay below the drives.
+    private void SyncTreeDrives()
+    {
+        if (_pc == null) return;
+        var now = DriveInfo.GetDrives();
+        foreach (var gone in _pc.Items.OfType<TreeViewItem>().Where(n => n.Tag is string t && !Mtp.Is(t) && !now.Any(d => d.Name == t)).ToList()) _pc.Items.Remove(gone);
+        for (int i = 0; i < now.Length; i++)   // both lists are in letter order
         {
+            var d = now[i];
+            if (i < _pc.Items.Count && _pc.Items[i] is TreeViewItem { Tag: string t } && t == d.Name) continue;
             string label = "";
             if (!Labels.TryGetValue(d.Name, out label!)) { label = ""; try { label = Reach.Dir(d.Name) && d.IsReady ? d.VolumeLabel : ""; } catch { } }   // the label read in the background first: a sleeping disk must not hold the window   // Reach first: IsReady on a network drive that is gone blocks the window
             string text = (label.Length > 0 ? label : d.DriveType == DriveType.Removable ? "Removable disk" : d.DriveType == DriveType.Network ? "Network drive" : "Local disk") + " (" + d.Name.TrimEnd('\\') + ")";
-            pc.Items.Add(Node(text, d.Name, "", lazy: true));
+            var node = Node(text, d.Name, "", lazy: true);
+            _pc.Items.Insert(i, node); ExactIcon(node);
         }
-        pc.IsExpanded = true; Tree.Items.Add(pc);
-        foreach (TreeViewItem d in pc.Items) ExactIcon(d);
-        Task.Run(() => { try { return Mtp.Devices(); } catch { return new List<string>(); } }).ContinueWith(t => Dispatcher.BeginInvoke(() =>   // phones: no drive letter; found in the background, their folders open in the main view
-        { foreach (var dev in t.Result) pc.Items.Add(Node(dev, Mtp.Tag + dev, "", lazy: false)); }));
     }
 
     private static Image TreeIcon(ImageSource src) => new() { Source = src, Width = 16, Height = 16, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };

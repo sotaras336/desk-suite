@@ -1,20 +1,21 @@
-## Desk 4.4
+## Desk 4.7
 
-A smoother, more polished round for all three apps.
+Ejecting USB disks, a better "More options" menu, and fixes.
 
 **DeskBar**
-- **Smoother animations:** panels, menus and fades now follow the screen's refresh rate, so they glide instead of stuttering. A panel no longer pops in at full strength when the PC is busy for a moment as it opens.
-- **No more flashes:** Windows' own taskbar no longer shows up for a moment behind the bar, and Quick Settings and Start fade in from nothing instead of flashing a frame of the finished panel. Start's Recent list is ready the first time it opens.
-- **Less lag:** the checks that ran every two seconds (colour changes, whether DeskDrawer is still there) now run in the background, and a window that can't be dragged back from under the bar is no longer moved over and over.
-- **Go easy has a rate for each screen:** one for the built-in screen and one for the monitor.
-- **Settings:** a new Help page (version, report a problem, restart), a "Put this page back to normal" button on each page, search through every setting, and larger, easier-to-read text.
-- **Tray:** Windows' own volume, network, battery and Bluetooth icons are no longer duplicated next to DeskBar's own.
-- **Full-screen games:** while you are playing, the mouse stays on the game's screen. In the game's menus it can cross to the other screen like normal.
+- **Eject USB disks:** a new icon in the tray shows each plugged-in disk with its free space and an Eject button, then tells you when it is safe to remove it, or which app is still using it.
+- DeskBar no longer holds on to a disk and stops it being ejected.
+- Ctrl+V on the desktop puts files in a free spot instead of shuffling your icons.
+- In full-screen games the mouse stays on the game's screen while you play, and can cross to another screen in the game's menus.
+- Menus now match your bar's colour.
+- A fix for touch resizing near the bar.
 
 **DeskDrawer**
-- Scrolling with the mouse wheel or touchpad glides.
-- The This PC page opens at once and no longer freezes while a sleeping external disk or a dead network drive answers.
+- A disk you plug in opens in DeskDrawer and shows in the sidebar, and you can eject it from there.
+- DeskDrawer lets go of a disk when you eject it from anywhere.
+- **More options** opens at once, entries that did nothing or ran the wrong thing are fixed, and OneDrive files get "Always keep on this device" and "Free up space".
+- A fuller colour menu: ready-made colours, your Windows accent, or match your wallpaper.
+- A full settings window when DeskBar isn't running.
+- Safer browsing of phones with unusual file names.
 
-**DeskTune** has the same background fix for slow drives.
-
-Checksums are in `SHA256SUMS.txt`.
+DeskTune is unchanged.

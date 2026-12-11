@@ -8,7 +8,8 @@ using System.Windows.Shapes;
 
 namespace DeskDrawer;
 
-/// The Settings window (⋯ > Settings, Ctrl+,), in DeskMode's look like the rest of the suite: a rail of pages on the left, cards of switches on the right.
+/// The Settings window when DeskBar isn't there (⋯ > Settings, Ctrl+,): a copy of DeskBar's shared one (settingswin.cpp) with the pages that work without a taskbar.
+/// It reads every value as it opens; nothing is kept in step in the background.
 /// Always dark (DeskMode's 0x202226 with its two soft glows), whatever theme the file window wears. Everything applies the moment it changes.
 public partial class MainWindow
 {
@@ -42,7 +43,7 @@ public partial class MainWindow
     {
         if (DeskSettings.Open("deskdrawer")) return;   // Desk 4.0: one settings window for the suite (DeskBar's); ours only when DeskBar isn't running
         if (_settingsWin != null) { _settingsWin.Activate(); return; }
-        var win = new Window { Title = "DeskDrawer settings", Owner = this, Width = 820, Height = Math.Min(600, SystemParameters.WorkArea.Height - 80), WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.CanMinimize, ShowInTaskbar = false, Background = DmBg, Foreground = DmText, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI") };
+        var win = new Window { Title = "Desk settings", Owner = this, Width = 980, Height = Math.Clamp(SystemParameters.WorkArea.Height - 80, 560, 780), WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.CanMinimize, ShowInTaskbar = false, Background = DmBg, Foreground = DmText, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI") };
         win.SourceInitialized += (_, _) => { var h = new WindowInteropHelper(win).Handle; int dark = 1; Native.DwmSetWindowAttribute(h, 20, ref dark, 4); int cap = 0x262220; Native.DwmSetWindowAttribute(h, 35, ref cap, 4); };   // the title bar in the page's colour (COLORREF is BGR)
         win.Closed += (_, _) => _settingsWin = null;
         win.Loaded += (_, _) => ScreenFit.Apply(win);   // its height came from the main screen; DeskDrawer may be on a smaller one
@@ -52,18 +53,18 @@ public partial class MainWindow
         StackPanel? page = null;
         StackPanel Card(string title)
         {
-            page!.Children.Add(T(title, 13.5, Rgb(0xFFFFFF, 0xD8), m: new Thickness(4, 10, 0, 8)));
+            if (title.Length > 0) page!.Children.Add(T(title, 13.5, Rgb(0xFFFFFF, 0xD8), m: new Thickness(4, 10, 0, 8)));
             var sp = new StackPanel();
-            page.Children.Add(new Border { Background = DmCard, BorderBrush = DmLine, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(6), Margin = new Thickness(0, 0, 0, 6), Child = sp });
+            page!.Children.Add(new Border { Background = DmCard, BorderBrush = DmLine, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(6), Margin = new Thickness(0, 0, 0, 6), Child = sp });
             return sp;
         }
         void Sep(StackPanel card) { if (card.Children.Count > 0) card.Children.Add(new Border { Height = 1, Background = Rgb(0xFFFFFF, 0x0E), Margin = new Thickness(58, 0, 10, 0) }); }
         TapBorder RowBase(StackPanel card, string glyph, string title, string what, UIElement? right)
         {
             Sep(card);
-            var disc = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(10), Background = Rgb(0xFFFFFF, 0x10), Child = G(glyph, 16, DmSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            var disc = new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(10), Background = Rgb(0xFFFFFF, 0x10), Child = G(glyph, 16, DmSoft), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            text.Children.Add(T(title, 14, DmText)); if (what.Length > 0) text.Children.Add(T(what, 12.5, DmDim, m: new Thickness(0, 2, 0, 0)));
+            text.Children.Add(T(title, 15, DmText)); if (what.Length > 0) text.Children.Add(T(what, 13.5, DmDim, m: new Thickness(0, 2, 0, 0)));
             var row = new DockPanel(); DockPanel.SetDock(disc, Dock.Left); row.Children.Add(disc);
             if (right != null) { DockPanel.SetDock(right, Dock.Right); row.Children.Add(right); ((FrameworkElement)right).Margin = new Thickness(14, 0, 0, 0); }
             row.Children.Add(text);
@@ -91,27 +92,23 @@ public partial class MainWindow
         }
         void Head(string glyph, string title, string sub)
         {
-            var tile = new Border { Width = 48, Height = 48, CornerRadius = new CornerRadius(14), Background = Glow(), Child = G(glyph, 22, DmText), Margin = new Thickness(0, 0, 16, 0) };
+            var tile = new Border { Width = 56, Height = 56, CornerRadius = new CornerRadius(14), Background = Glow(), Child = G(glyph, 22, DmText), Margin = new Thickness(0, 0, 16, 0) };
             var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            tx.Children.Add(T(title, 24, DmText, FontWeights.SemiBold)); tx.Children.Add(T(sub, 13, DmDim, m: new Thickness(0, 2, 0, 0)));
+            tx.Children.Add(T(title, 28, DmText, FontWeights.SemiBold)); tx.Children.Add(T(sub, 13, DmDim, m: new Thickness(0, 2, 0, 0)));
             var h = new DockPanel { Margin = new Thickness(0, 0, 0, 12) }; DockPanel.SetDock(tile, Dock.Left); h.Children.Add(tile); h.Children.Add(tx);
             page!.Children.Add(h);
         }
 
         // ---- the pages
-        void PageFiles()
+        void PageDrawer()
         {
-            Head("", "Folders and files", "Where DeskDrawer stands in for File Explorer.");
+            Head("\uEC50", "DeskDrawer", "Files and folders. Changes apply right away.");
             var a = Card("Instead of File Explorer");
             Switch(a, "", "Open folders with DeskDrawer", "Folders, drives and Win+E open here. Off gives them back to File Explorer.", DefaultApp.IsOn, v => SetDefault(v));
             Switch(a, "", "Answer other apps' Open and Save", "When Word, Chrome or any app asks where to open or save, DeskDrawer answers instead of Windows' window.", _settings.TakeOverDialogs,
                 v => { _settings.TakeOverDialogs = v; DialogSwitch.TakeOver = v; _settings.Save(); });
             var c = Card("What you see");
             Switch(c, "", "Show hidden items", "Hidden and system files are listed, dimmed. Ctrl+H flips it from any folder.", _settings.ShowHidden, v => { if (v != _settings.ShowHidden) ToggleHidden(); });
-        }
-        void PageSpeed()
-        {
-            Head("", "Speed", "How quickly DeskDrawer opens and scrolls.");
             var b = Card("Opening");
             Switch(b, "", "Keep ready in the background", "Closing the window keeps DeskDrawer out of sight, so the next folder opens in about half a second. Uses some memory.", _settings.KeepReady,
                 v => { _settings.KeepReady = v; _settings.Save(); Setup.StartAtSignIn(v); });
@@ -148,39 +145,121 @@ public partial class MainWindow
             Action changed = () => Dispatcher.BeginInvoke(() => { st.Text = Updater.Status.Length > 0 ? Updater.Status : "Not checked yet."; upd.Visibility = Updater.Newer ? Visibility.Visible : Visibility.Collapsed; });
             Updater.Changed += changed; st.Unloaded += (_, _) => Updater.Changed -= changed;
         }
-        var pages = new (string Glyph, string Name, Action Build)[] { ("", "Folders and files", PageFiles), ("", "Speed", PageSpeed), ("", "Updates", PageUpdates) };
+        TapBorder LinkRow(StackPanel card, string glyph, string title, string what, Action act)
+        {
+            var chevron = G("\uE76C", 12, Rgb(0xFFFFFF, 0x90));
+            var hit = RowBase(card, glyph, title, what, chevron); hit.Cursor = Cursors.Hand; hit.Focusable = true;
+            hit.MouseEnter += (_, _) => hit.Background = DmHover; hit.MouseLeave += (_, _) => hit.Background = Brushes.Transparent;
+            hit.MouseLeftButtonUp += (_, _) => act();
+            return A11y.Button(hit, title, act);
+        }
+        Action<int> go = _ => { };
+        int shown = 0;
+        void PageColours()
+        {
+            Head("\uE790", "Colours", SharedTheme.Separate ? "DeskDrawer's own colour." : "One colour for the whole suite.");
+            var c = Card(SharedTheme.Separate ? "DeskDrawer" : "Every app");
+            var row = new WrapPanel { Margin = new Thickness(10, 10, 10, 6) };
+            foreach (var t in Theme.All)
+            {
+                var th = t; bool on = Theme.Current.Id == th.Id;
+                var dot = t.Kind == 1 ? Color.FromRgb(0x1A, 0x1A, 0x1A) : t.Kind == 2 ? Color.FromRgb(0xF2, 0xF2, 0xF2) : t.Kind == 3 ? Color.FromArgb(0x90, 0x9A, 0xA4, 0xB4) : Theme.ColFor(t, 0x1167C4);
+                void Pick() { SetTheme(th.Id); go(shown); }
+                var sw = new TapBorder { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Margin = new Thickness(0, 0, 10, 8), Background = new SolidColorBrush(dot), BorderBrush = on ? Brushes.White : Rgb(0xFFFFFF, 0x30), BorderThickness = new Thickness(on ? 3 : 1), Cursor = Cursors.Hand, ToolTip = th.Name };
+                sw.MouseLeftButtonUp += (_, _) => Pick();
+                row.Children.Add(A11y.Button(sw, th.Name, Pick));
+            }
+            var any = Btn("Any colour\u2026", "\uE790", false, () => { PickColour(); go(shown); }); any.Margin = new Thickness(0, 0, 0, 8); row.Children.Add(any);
+            c.Children.Add(row);
+        }
+        string tune = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "DeskTune", "DeskTune.exe");
+        void RunTune(string args, bool admin)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(tune, args) { UseShellExecute = true, Verb = admin ? "runas" : "" }); }
+            catch (Exception ex) { Flash(ex.Message); }   // the administrator prompt was refused, or the file went away
+        }
+        void PageTune()
+        {
+            Head("\uE9F5", "DeskTune", "Makes Windows lighter. Everything it changes is written down and can be put back.");
+            if (!System.IO.File.Exists(tune)) { RowBase(Card("DeskTune"), "\uE896", "DeskTune isn't installed", "It comes with the newest Desk release.", null); return; }
+            var c = Card("Your changes");
+            LinkRow(c, "\uE8A7", "Open DeskTune", "Choose what to switch off.", () => RunTune("", false));
+            LinkRow(c, "\uE777", "Put everything back", "Opens DeskTune and undoes every change it made (it asks first).", () => RunTune("--undoall", false));
+            LinkRow(Card("Administrator"), "\uE7EF", "Unlock services", "Opens DeskTune as administrator: services and machine-wide switches need it.", () => RunTune("", true));
+        }
+        void PageHelp()
+        {
+            Head("\uE897", "Help", "Reporting a problem.");
+            LinkRow(Card("Report a problem"), "\uE8A7", "Open the bug form in the browser", "Works for all Desk apps.", () =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://docs.google.com/forms/d/e/1FAIpQLSerXcJ-ztyA7ffOJmqfYZWivIRIr5ByGf7IG-ByocP2SqNf3A/viewform") { UseShellExecute = true }); }
+                catch (Exception ex) { Flash(ex.Message); }
+            });
+        }
+        var pages = new (string Glyph, string Name, string Group, Action Build)[] { ("\uE790", "Colours", "LOOK", PageColours), ("\uEC50", "DeskDrawer", "YOUR APPS", PageDrawer), ("\uE9F5", "DeskTune", "", PageTune), ("\uE895", "Updates", "SUITE", PageUpdates), ("\uE897", "Help", "", PageHelp) };
+        // every setting by name, with a few extra words people might type
+        var find = new (int Page, string Title, string Words)[] {
+            (0, "Colours", "color theme accent dark light pink blue black white glass"),
+            (1, "Open folders with DeskDrawer", "explorer default win e"), (1, "Answer other apps' Open and Save", "dialog file picker save as"), (1, "Show hidden items", "system files"),
+            (1, "Keep ready in the background", "fast memory startup"), (1, "Scrolling speed", "wheel touchpad"), (1, "Use the graphics card", "gpu smooth"),
+            (2, "Put everything back", "undo restore"), (2, "Unlock services", "administrator admin"), (3, "Look for updates once a day", "update version"), (4, "Report a bug", "problem feedback form") };
 
         // ---- the frame: glows, rail, page
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var nav = new List<(Border Item, Border Bar)>();
         void Show(int i)
         {
+            shown = i;
             for (int k = 0; k < nav.Count; k++) { nav[k].Item.Background = k == i ? Rgb(0xFFFFFF, 0x14) : Brushes.Transparent; nav[k].Item.Tag = k == i; nav[k].Bar.Background = k == i ? Glow() : Brushes.Transparent; }
-            page = new StackPanel { Margin = new Thickness(32, 28, 32, 28) }; pages[i].Build(); scroll.Content = page; scroll.ScrollToTop();
+            page = new StackPanel { Margin = new Thickness(40, 34, 40, 34) }; pages[i].Build(); scroll.Content = page; scroll.ScrollToTop();
         }
-        var rail = new DockPanel { Width = 232, Margin = new Thickness(16, 20, 14, 18), LastChildFill = false };
+        go = Show;
+        void Search(string q)
+        {
+            var words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) { Show(shown); return; }
+            page = new StackPanel { Margin = new Thickness(40, 34, 40, 34) };
+            Head("\uE721", "Search", "Results for \"" + q + "\".");
+            var hits = find.Where(f => words.All(w => (f.Title + " " + f.Words + " " + pages[f.Page].Name).Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+            var c = Card("");
+            if (hits.Count == 0) RowBase(c, "\uE721", "Nothing found", "Try another word, like \"update\" or \"colour\".", null);
+            foreach (var f in hits) LinkRow(c, "\uE721", f.Title, "In " + pages[f.Page].Name, () => Show(f.Page));
+            scroll.Content = page; scroll.ScrollToTop();
+        }
+        var rail = new DockPanel { Width = 272, Margin = new Thickness(18, 22, 16, 18) };
         {
             var id = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 22) };
             id.Children.Add(new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(10), Background = DmBlue, Child = G("", 19, Brushes.Black), Margin = new Thickness(0, 0, 12, 0) });
-            var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; tx.Children.Add(T("DeskDrawer", 16, DmText, FontWeights.SemiBold)); tx.Children.Add(T("Settings", 12, DmDim)); id.Children.Add(tx);
+            var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; tx.Children.Add(T("Desk", 16, DmText, FontWeights.SemiBold)); tx.Children.Add(T("Settings", 12, DmDim)); id.Children.Add(tx);
             DockPanel.SetDock(id, Dock.Top); rail.Children.Add(id);
+            var box = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = DmText, CaretBrush = DmText, FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+            System.Windows.Automation.AutomationProperties.SetName(box, "Search settings");
+            var hint = T("Search settings", 15, DmDim, m: new Thickness(2, 0, 0, 0)); hint.IsHitTestVisible = false; hint.VerticalAlignment = VerticalAlignment.Center;
+            var glass = G("\uE721", 13, DmSoft); glass.Margin = new Thickness(0, 0, 8, 0);
+            var line2 = new DockPanel(); DockPanel.SetDock(glass, Dock.Left); line2.Children.Add(glass); line2.Children.Add(new Grid { Children = { box, hint } });
+            var search = new Border { Child = line2, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 14), Background = Rgb(0xFFFFFF, 0x10), BorderBrush = DmLine, BorderThickness = new Thickness(1) };
+            box.TextChanged += (_, _) => { hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; Search(box.Text); };
+            DockPanel.SetDock(search, Dock.Top); rail.Children.Add(search);
+            var menu = new StackPanel();
             for (int i = 0; i < pages.Length; i++)
             {
                 int n = i;
                 var bar = new Border { Width = 3, Height = 18, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(0, 0, 12, 0) };
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
-                var g = G(pages[i].Glyph, 16, DmSoft); g.Width = 18; g.Margin = new Thickness(0, 0, 12, 0);
-                sp.Children.Add(bar); sp.Children.Add(g); sp.Children.Add(T(pages[i].Name, 14, DmText));
-                var item = A11y.Button(new TapBorder { Child = sp, CornerRadius = new CornerRadius(10), Padding = new Thickness(0, 10, 12, 10), Margin = new Thickness(0, 0, 0, 4), Background = Brushes.Transparent, Cursor = Cursors.Hand }, pages[i].Name, () => Show(n));
+                var g = G(pages[i].Glyph, 18, DmSoft); g.Width = 20; g.Margin = new Thickness(0, 0, 12, 0);
+                sp.Children.Add(bar); sp.Children.Add(g); sp.Children.Add(T(pages[i].Name, 15, DmText));
+                var item = A11y.Button(new TapBorder { Child = sp, CornerRadius = new CornerRadius(10), Padding = new Thickness(0, 10, 12, 10), Margin = new Thickness(0, 0, 0, 4), Background = Brushes.Transparent, Cursor = Cursors.Hand }, pages[i].Name, () => { box.Clear(); Show(n); });
                 item.MouseEnter += (_, _) => { if (item.Tag is not true) item.Background = Rgb(0xFFFFFF, 0x0C); };
                 item.MouseLeave += (_, _) => { if (item.Tag is not true) item.Background = Brushes.Transparent; };
-                item.MouseLeftButtonUp += (_, _) => Show(n);
-                DockPanel.SetDock(item, Dock.Top); rail.Children.Add(item); nav.Add((item, bar));
+                item.MouseLeftButtonUp += (_, _) => { box.Clear(); Show(n); };
+                if (pages[i].Group.Length > 0) menu.Children.Add(T(pages[i].Group, 12, Rgb(0xFFFFFF, 0x80), FontWeights.SemiBold, new Thickness(8, i == 0 ? 4 : 14, 0, 6)));
+                menu.Children.Add(item); nav.Add((item, bar));
             }
             var foot = T("Changes apply right away.", 12, DmDim, m: new Thickness(8, 0, 0, 0)); DockPanel.SetDock(foot, Dock.Bottom); rail.Children.Add(foot);
             // an update that is out shows on every page, not only on Updates (nobody looks at the window's status bar from in here)
             var railUpd = Btn("Update now", "", true, UpdateNow); railUpd.HorizontalAlignment = HorizontalAlignment.Stretch; railUpd.Margin = new Thickness(0, 0, 0, 12);
             DockPanel.SetDock(railUpd, Dock.Bottom); rail.Children.Add(railUpd);
+            rail.Children.Add(new ScrollViewer { Content = menu, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });   // last child: takes what is left
             void ShowRailUpd() => railUpd.Visibility = Updater.Newer && !Updater.Busy ? Visibility.Visible : Visibility.Collapsed;
             ShowRailUpd(); Action railChanged = () => Dispatcher.BeginInvoke(ShowRailUpd); Updater.Changed += railChanged; win.Closed += (_, _) => Updater.Changed -= railChanged;
         }
@@ -192,7 +271,7 @@ public partial class MainWindow
         root.Children.Add(new Border { Background = Soft(0x1167C4, 0x60, 0, 0, 0.55, 0.45), IsHitTestVisible = false });   // DeskMode's two soft glows
         root.Children.Add(new Border { Background = Soft(0x1FA7B9, 0x40, 1, 1, 0.6, 0.5), IsHitTestVisible = false });
         root.Children.Add(main);
-        int start = int.TryParse(Environment.GetEnvironmentVariable("DD_SETPAGE"), out var sp0) ? Math.Clamp(sp0, 0, pages.Length - 1) : 0;   // dev: which page --settingsshot shows
+        int start = int.TryParse(Environment.GetEnvironmentVariable("DD_SETPAGE"), out var sp0) ? Math.Clamp(sp0, 0, pages.Length - 1) : 1;   // dev: which page --settingsshot shows
         Show(start);
         win.Content = root;
         _settingsWin = win; win.Show();

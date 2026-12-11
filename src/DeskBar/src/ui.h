@@ -262,7 +262,8 @@ struct MenuItem {
     ws text; wchar_t glyph = 0; std::function<void()> fn; bool sep = false, disabled = false, checked = false;
 };
 // Pops a menu next to a screen rect (above it if there's room and above=true). Closes on click away, Esc or when the mouse leaves for ~0.6 s.
-void MenuShow(std::vector<MenuItem> items, RECT anchorPx, bool above, float scale);
+// holdMs: a message rather than a menu, it stays that long wherever the mouse is.
+void MenuShow(std::vector<MenuItem> items, RECT anchorPx, bool above, float scale, unsigned holdMs = 0);
 void MenuClose();
 bool MenuOpen();
 Wnd* MenuWindow();                         // the menu's window while one exists (for the keyboard and screen readers), else nullptr

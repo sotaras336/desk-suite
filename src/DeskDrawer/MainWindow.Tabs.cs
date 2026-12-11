@@ -54,11 +54,31 @@ public partial class MainWindow
             m.Items.Add(MI(pinned ? "Unpin from Home" : "Pin to Home", "", () => TogglePin(path, !pinned)));
             m.Items.Add(MI("Open in Terminal", "", () => OpenTerminal(path)));
             m.Items.Add(MI("Copy as path", "", () => { try { System.Windows.Clipboard.SetText("\"" + path + "\""); } catch { } }));
+            if (Eject.Can(path)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(path)));
             m.Items.Add(MI("Properties", "", () => ShellOps.Properties(path, Hwnd)));
             m.Items.Add(new Separator());
-            m.Items.Add(MI("Show more options", "", () => Dispatcher.BeginInvoke(() => ShowMoreOptions(new List<string> { path }))));
+            m.Items.Add(MoreMenu(new List<string> { path }));
         }
         m.IsOpen = true; e.Handled = true;
+    }
+
+    /// Every window lets go of the drive first (its folder watchers would keep it busy), then Windows is asked to remove it.
+    private async void EjectDrive(string root)
+    {
+        string name = root.TrimEnd('\\');
+        var roots = Eject.SameDisk(root);
+        foreach (var w in System.Windows.Application.Current.Windows.OfType<MainWindow>().ToList()) w.LeaveDrives(roots);
+        Flash("Ejecting " + name + "…");
+        string? error = await Task.Run(() => Eject.Run(root));
+        if (error == null) Flash("It's safe to unplug " + name);
+        else System.Windows.MessageBox.Show(this, error, "DeskDrawer", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+    }
+
+    private void LeaveDrives(List<string> roots)
+    {
+        bool On(string? p) => p != null && roots.Any(r => (IsSearch(p) ? SearchParts(p).Root : p).StartsWith(r, StringComparison.OrdinalIgnoreCase));
+        foreach (var t in _tabs.ToList()) if (On(t.Current)) NavigateTab(t, ThisPcTag, push: false);
+        ResetWatcher(); ResetPeerWatcher();
     }
 
     /// Holding a tab and sliding over its neighbour swaps them, like a browser.

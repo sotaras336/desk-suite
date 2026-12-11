@@ -118,9 +118,9 @@ internal static class Mtp
         foreach (var d in DeviceItems()) if (string.Equals(d.Name, seg[0], StringComparison.OrdinalIgnoreCase)) { cur = d.Item; break; }
         for (int i = 1; cur != null && i < seg.Length; i++)
         {
-            IShellItem? next = null;
-            foreach (var c in Children(cur)) if (string.Equals(NameOf(c, ParentRelativeEditing), seg[i], StringComparison.OrdinalIgnoreCase)) { next = c; break; }
-            cur = next;
+            IShellItem? next = null; int same = 0;
+            foreach (var c in Children(cur)) if (string.Equals(NameOf(c, ParentRelativeEditing), seg[i], StringComparison.OrdinalIgnoreCase)) { next ??= c; same++; }
+            cur = same == 1 ? next : null;   // two siblings that differ only by case (a phone's file system allows it): refuse rather than touch the wrong one
         }
         return cur;
     }
@@ -132,7 +132,7 @@ internal static class Mtp
         var list = new List<Item>();
         foreach (var c in Children(dir))
         {
-            string name = NameOf(c, ParentRelativeEditing); if (name.Length == 0) continue;
+            string name = NameOf(c, ParentRelativeEditing); if (name.Length == 0 || name.Any(ch => ch < ' ' || ch == '\\')) continue;   // a name with a line break or backslash would split a path list or a path: not shown
             c.GetAttributes(Folder | Stream, out uint a);
             bool isDir = (a & Folder) != 0 && (a & Stream) == 0;   // a .zip on a phone is a "folder" to the shell, but it is a file
             long size = 0; DateTime when = DateTime.MinValue;

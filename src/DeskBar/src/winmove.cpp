@@ -5,7 +5,7 @@
 void GuardsUpdate();   // below: where the touch-guard strips go
 
 // Window helpers: snap a dragged window onto one screen, send to the other screen, and rescue windows when a screen is unplugged.
-extern std::atomic<uint64_t> g_lastClaimAt; extern std::atomic<long long> g_lastClaimPt;
+extern std::atomic<uint64_t> g_lastClaimAt; extern std::atomic<long long> g_lastClaimPt; void ReRegisterTouchAll();
 namespace {
 RECT VisibleRect(HWND h) { RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r); return r; }
 int W(const RECT& r) { return r.right - r.left; } int H(const RECT& r) { return r.bottom - r.top; }
@@ -166,6 +166,7 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
                 Log(L"  DeskBar state: cursor clip %d,%d,%d,%d; a DeskBar window last claimed a finger %llu ms ago at %d,%d; app thread capture %s, moving/sizing %d",
                     (int)cl.left, (int)cl.top, (int)cl.right, (int)cl.bottom, GetTickCount64() - g_lastClaimAt.load(), (int)(cp >> 32), (int)(int32_t)(cp & 0xFFFFFFFF),
                     gi.hwndCapture ? ClassOf(gi.hwndCapture).c_str() : L"none", (int)((gi.flags & GUI_INMOVESIZE) != 0));
+                if (touch) UiPost([] { ReRegisterTouchAll(); });
             }
             if (touch && !TouchEdgeClass(ClassOf(h))) { ws c = ClassOf(h); bool added; { std::lock_guard<std::mutex> l(g_learnMu); added = g_learned.insert(c).second; } if (added) { Log(L"touch guard: %s took a finger for a resize although it said it has no edge there, always guarded from now on", c.c_str()); GuardsSoon(); } }
             g_guardRenew = kGuardSlipped;   // the strip was there and still missed it: make it afresh, the way restarting DeskBar did (the bug came back after reboots and went away on a restart)

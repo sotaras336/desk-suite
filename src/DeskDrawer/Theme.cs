@@ -87,12 +87,30 @@ public static class Theme
     public static double LightStart(ThemeDef cur) => cur.Kind == 1 ? 0.96 : cur.Kind == 2 ? 0.04 : cur.Val >= 1 ? 0.25 : 0.92 - cur.Val * 0.62;
     /// The theme id the colour picker gives (DeskBar's picker makes the same ids): black and white at the light bar's ends; a ready-made colour not moved keeps its
     /// name with the fade ("blue:40"); anything else is "custom:<hue>:<fade>", with ":<vividness>:<light>" when either is below 100.
-    public static string ColourId(double t, string? baseId, bool moved, double hue, double fade, double sat)
+    public static string ColourId(double t, string? baseId, bool moved, double hue, double fade, double sat, double soft = 0, double fadeHue = -1)
     {
         int z = LightZone(t); if (z != 0) return z == 1 ? "black" : "white";
         string f = ":" + (int)Math.Round(fade, MidpointRounding.AwayFromZero); if (baseId != null && !moved) return baseId + f;   // rounded as DeskBar rounds (lroundf), so the same spot gives the same id in every app
         int sv = (int)Math.Round(sat), v = (int)Math.Round(LightVal(t) * 100);
-        return "custom:" + (int)Math.Round(hue, MidpointRounding.AwayFromZero) + f + (sv < 100 || v < 100 ? ":" + sv + ":" + v : "");
+        string extra = soft >= 0.5 || fadeHue >= 0 ? $":{sv}:{v}:{(int)Math.Round(soft)}:{(fadeHue >= 0 ? (int)Math.Round(fadeHue) : -1)}" : sv < 100 || v < 100 ? $":{sv}:{v}" : "";
+        return "custom:" + (int)Math.Round(hue, MidpointRounding.AwayFromZero) + f + extra;
+    }
+
+    /// "Match my wallpaper", as DeskBar's WallpaperThemeId (extras.cpp): the ready-made colour nearest the picture's strongest hue; null when it is grey. Pixels are BGRA.
+    public static string? ThemeForPixels(byte[] bgra)
+    {
+        var bins = new double[36]; double total = 0; int n = bgra.Length / 4;
+        for (int i = 0; i < n; i++)
+        {
+            double b = bgra[i * 4] / 255.0, g = bgra[i * 4 + 1] / 255.0, r = bgra[i * 4 + 2] / 255.0;
+            ToHsl(r, g, b, out double h, out double s, out double l);
+            if (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) < 0.08 || l < 0.12 || l > 0.9) continue;   // greys, near black, near white
+            bins[(int)(h / 10) % 36] += s; total += s;
+        }
+        if (total <= 0 || total < n * 0.03) return null;
+        int best = Enumerable.Range(0, 36).MaxBy(i => bins[i] + (bins[(i + 1) % 36] + bins[(i + 35) % 36]) * 0.5);
+        double hue = best * 10 + 5;
+        return All.Where(t => t.Kind == 0).MinBy(t => { double d = Math.Abs(hue - (t.Hue >= 0 ? t.Hue : 205)); return Math.Min(d, 360 - d); })!.Id;
     }
 
     public static Color Col(uint rgb, int a = 255) => ColFor(Current, rgb, a);
