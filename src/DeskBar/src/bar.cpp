@@ -456,7 +456,12 @@ void BarsWorkAreaUpkeep() {
             if (EqualRect(&want, &mi.rcWork)) { miss = 0; continue; }
             Log(L"bar %d (main screen): work area lost (%d..%d of %d), attempt %d", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, miss + 1);
             if (++miss <= 2) { Dock::Remove(b->hwnd); Dock::Register(b->hwnd, b->mon, b->HeightPx()); }   // register again from scratch: re-sending only the position does nothing if Windows forgot the bar
-            else if (Now() - lastForce > 60000) { lastForce = Now(); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0); }   // the appbar route was ignored: force it, but never more than once a minute
+            else if (Now() - lastForce > 60000) { lastForce = Now(); SetLastError(0); BOOL spi = SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); DWORD spiErr = GetLastError(); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+                // probe (12 Dec, uni PC: 246+ failed attempts, only a DeskBar restart helped): did Windows refuse, or take it and get overridden?
+                MONITORINFO m2{sizeof m2}; GetMonitorInfoW(b->hmon, &m2); RECT sw{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &sw, 0); APPBARDATA ab{sizeof ab}; UINT_PTR st = SHAppBarMessage(ABM_GETSTATE, &ab);
+                Log(L"work area probe: SPI set=%d err=%lu, after: monitor work %d..%d, SPI_GETWORKAREA %d..%d, want %d..%d, hwnd visible=%d topmost=%d bar rect %d,%d,%d,%d, appbar state=%llu, bar hmon=%p primary=%p",
+                    (int)spi, spiErr, (int)m2.rcWork.top, (int)m2.rcWork.bottom, (int)sw.top, (int)sw.bottom, (int)want.top, (int)want.bottom, (int)IsWindowVisible(b->hwnd), (int)((GetWindowLongPtrW(b->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0),
+                    (int)b->mon.left, (int)b->mon.top, (int)b->mon.right, (int)b->mon.bottom, (unsigned long long)st, (void*)b->hmon, (void*)MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); }   // the appbar route was ignored: force it, but never more than once a minute
             continue;
         }
         static std::map<int, uint64_t> lastSpi; uint64_t& last = lastSpi[b->idx];   // never more than every 15 s: a screen that won't keep the area must not make Explorer redraw (and flash) all the time
