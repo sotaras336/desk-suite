@@ -464,7 +464,11 @@ void BarsWorkAreaUpkeep() {
                     (int)b->mon.left, (int)b->mon.top, (int)b->mon.right, (int)b->mon.bottom, (unsigned long long)st, (void*)b->hmon, (void*)MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); }   // the appbar route was ignored: force it, but never more than once a minute
             continue;
         }
-        static std::map<int, uint64_t> lastSpi; uint64_t& last = lastSpi[b->idx];   // never more than every 15 s: a screen that won't keep the area must not make Explorer redraw (and flash) all the time
-        if (!EqualRect(&want, &mi.rcWork) && Now() - last > 15000) { last = Now(); Log(L"bar %d: work area lost (%d..%d of %d), forced", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0); }
+        // Other screens (13 Dec 2026, Surface left of the LG): the appbar registration is REFUSED at start while Explorer is still building its taskbar and this screen was never re-registered, only forced with SPI_SETWORKAREA, which Windows handed back every 15 s (and each force made Explorer's taskbar pop up = the flashing). Same route as the main screen: register again through the appbar protocol first, SPI only as a rare fallback.
+        static std::map<int, int> missOther; static std::map<int, uint64_t> lastSpi; int& mo = missOther[b->idx]; uint64_t& last = lastSpi[b->idx];
+        if (EqualRect(&want, &mi.rcWork)) { mo = 0; continue; }
+        Log(L"bar %d: work area lost (%d..%d of %d), attempt %d", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, mo + 1);
+        if (++mo <= 3) { Dock::Remove(b->hwnd); Dock::Register(b->hwnd, b->mon, b->HeightPx()); }
+        else if (Now() - last > 60000) { last = Now(); Log(L"bar %d: appbar route ignored, forced", b->idx); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0); }
     }
 }
