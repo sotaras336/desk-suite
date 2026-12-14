@@ -158,7 +158,7 @@ void Process(POINT p, int dx, int dy, bool fromRaw) {
     if ((edge == Edge::Left || edge == Edge::Right) && InBarRow(cur, p)) edge = Edge::None;   // the bar's corners (Show desktop, Start) must stay clickable
     if (edge == Edge::None) { if (now - g_lastPush > 200) g_pressure = 0; return; }
     int ni = Neighbour(ci, edge); if (ni < 0) { g_pressure = 0; return; }
-    if (FullscreenFront(cur)) {   // a game filling this screen, mid-play: the cursor stays on it. In its menus (cursor shown) it may cross like anywhere else
+    if (FullscreenFront(cur)) {   // a game filling this screen, mid-play: the cursor stays on it. In its menus (cursor shown) it may cross like anywhere else (sot 2026-12-06)
         CURSORINFO cinfo{sizeof cinfo}; bool shown = GetCursorInfo(&cinfo) && (cinfo.flags & CURSOR_SHOWING) && cinfo.hCursor;
         static int lastShown = -1; if (lastShown != (int)shown) { lastShown = shown; Log(L"mouse bridge: full-screen window in front, cursor %s", shown ? L"shown (menu): may cross" : L"hidden (playing): kept on its screen"); }
         if (!shown) { g_pressure = 0; return; }

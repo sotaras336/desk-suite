@@ -9,5 +9,6 @@ Brush Glow();
 Brush Fill(int a);
 View* Card(View* parent);
 View* Title(View* parent, const ws& t);
-void Strip(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick);
+void Strip(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick, const ws& key = L"");
+View* Strip_(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick, const ws& key);
 }

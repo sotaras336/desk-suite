@@ -198,7 +198,8 @@ bool SaverWrite(bool on) {
 }
 int EnergySaverIsOn() { int r = SaverBounded([] { return SaverRead(); }); if (r >= 0) g_saverLast = r; return r; }
 int EnergySaverLast() { return g_saverLast; }
-bool EnergySaverSet(bool on) { bool ok = SaverBounded([on] { return (int)SaverWrite(on); }) == 1; if (ok) g_saverLast = on; return ok; }
+// Windows' handler FLIPS Energy saver when handed the value it already has (log 2026-12-13: Go max with it off turned it on, every time), so write only a change.
+bool EnergySaverSet(bool on) { bool ok = SaverBounded([on] { return SaverRead() == (int)on ? 1 : (int)SaverWrite(on); }) == 1; if (ok) g_saverLast = on; return ok; }
 
 // ---------- touch keyboard ----------
 void ToggleTouchKeyboard() {

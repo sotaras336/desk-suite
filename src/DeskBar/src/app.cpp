@@ -165,6 +165,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (!val(L"--bugsend").empty()) { LogInit(false); return BugSendTest(val(L"--bugsend")); }   // dev: send one report through the real form code; exit 0 = Google took it
     if (!val(L"--updatetest").empty()) { LogInit(false); return UpdateTest(val(L"--updatetest")); }   // dev: check + download + verify against DESK_UPDATE_BASE, never installs
     if (has(L"--wifilist")) { LogInit(false); return WifiDump(); }
+    if (!val(L"--dmpower").empty()) { LogInit(false); CoInitializeEx(nullptr, COINIT_MULTITHREADED);   /* keeps COM alive across Energy saver calls, as the bar does */ { bool mx = val(L"--dmpower") == L"max"; DeskModePower(mx ? S.dmMaxMode : S.dmEasyMode, mx ? 0 : 1, L"dev"); } Sleep(500); return 0; }   // dev: only the power half of Go max / Go easy (no screen changes)
     if (!val(L"--setrate").empty()) { LogInit(false); for (auto& m : ScreenModes()) if (m.internal) return SetScreenRates({{m.device, _wtoi(val(L"--setrate").c_str())}}) ? 0 : 1; return 2; }   // dev: built-in screen to this rate through DeskMode's own switch
     if (!val(L"--wifitest").empty()) { LogInit(false); return WifiTest(val(L"--wifitest"), has(L"--keep")); }
     if (!val(L"--indexquery").empty() && argc > 3) { LogInit(false); FileIndexQuery(val(L"--indexquery"), argv[argc - 1]); return 0; }

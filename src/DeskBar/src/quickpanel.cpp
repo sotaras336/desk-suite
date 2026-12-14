@@ -167,7 +167,10 @@ QuickPanel::QuickPanel() : Flyout(Panel::Quick, 360, true) {
 void ThemePreviewEnd(QuickPanel* qp);
 void QuickPanel::OnClose() { Back(); ThemePreviewEnd(this); if (d->brightTimer) { UiKillTimer(d->brightTimer); d->brightTimer = 0; } }   // a colour being tried on the Color page is put back
 void QuickPanel::ShowDetail(View* p, bool ownHeight) {
-    Back(); page = p; detail->content = detail->Add(p); detail->visible = true; main->visible = false; detail->ScrollTo(0, false);
+    // Page to page (each DeskMode press rebuilds its page): swap in place. Going through Back() resized the panel to the main page and back,
+    // two window moves in one go, and the whole panel flickered on every press (sot 2026-12-13).
+    if (page) { detail->content = nullptr; detail->Remove(page); page = nullptr; } else Back();
+    page = p; detail->content = detail->Add(p); detail->visible = true; main->visible = false; detail->ScrollTo(0, false);
     if (foot) foot->visible = !ownHeight;   // DeskMode's pages have no Quick Settings footer (it was a blue strip under the dark panel)
     if (ownHeight) {   // the DeskMode page: as tall as its content, like DeskMode's own panel, but never taller than the screen it opens on
         MONITORINFO mi{sizeof mi}; float k = 1; if (GetMonitorInfoW(mon, &mi)) { UINT dx = 96, dy = 96; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy); k = dx / 96.f; }

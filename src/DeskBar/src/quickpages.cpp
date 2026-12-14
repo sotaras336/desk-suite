@@ -730,20 +730,37 @@ Brush Glow() {
 Brush Fill(int a) { return SolidC(Raw(0xFFFFFF, a)); }
 View* Card(View* parent) { auto* c = MkBox(parent, Lay::V); c->bg = Fill(0x0C); c->radius = 14; c->pad = Thick(14, 12); c->borderW = 1; c->border = Raw(0xFFFFFF, 0x14); c->margin = Thick(0, 0, 0, 10); return c; }
 View* Title(View* parent, const ws& t) { auto* l = MkLabel(parent, t, FText(13.5f), Col(K::White, 0xD8)); l->margin = Thick(4, 6, 0, 8); return l; }
-// a strip of equal segments; the chosen one wears the gradient (DeskMode's segmented control)
-void Strip(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick) {
-    auto* bg = MkBox(parent, Lay::Uniform); bg->cols = std::max(1, std::min((int)items.size(), cols)); bg->bg = Fill(0x0A); bg->radius = 10; bg->pad = Thick(4); bg->gap = 2;
-    for (int i = 0; i < (int)items.size(); i++) {
-        auto* it = MkBox(bg, Lay::H); it->hit = true; it->radius = 8; it->pad = items.size() <= 3 ? Thick(1, 8) : Thick(6, 8); it->bgHover = SolidB(K::White, 0x14);
-        if (i == chosen) { it->bg = Glow(); it->bgHover = Glow(); }
-        auto* l = MkLabel(it, items[i], FText(items.size() <= 3 ? 12.5f : 13, i == chosen ? 600 : 400)); l->ha = Al::Center; l->star = 1; l->ta = TA::Center;
-        it->onClick = [pick, i] { pick(i); };
+// a strip of equal segments; the chosen one wears the gradient (DeskMode's segmented control). One pill, drawn under the labels, slides (150 ms) to the segment
+// pressed the moment it is pressed, not when the page is rebuilt after the change.
+// The page is rebuilt ~50 ms after a press (once Windows has applied the change), which used to cut the slide off: a rebuilt strip starts from where the old one was.
+static std::map<ws, float> g_slidePos, g_cardGlow;
+struct StripBox : View {
+    std::vector<View*> items; float pos = -1; Brush pill; ws key;
+    ~StripBox() { if (!key.empty() && pos >= 0) g_slidePos[key] = pos; }
+    void PaintContent(Gfx& g) override {
+        if (pos < 0 || items.empty()) return;
+        int a = std::clamp((int)floorf(pos), 0, (int)items.size() - 1), b = std::min(a + 1, (int)items.size() - 1); float f = pos - a; Rf x = items[a]->rc, y = items[b]->rc;
+        g.Fill({x.l + (y.l - x.l) * f, x.t + (y.t - x.t) * f, x.r + (y.r - x.r) * f, x.b + (y.b - x.b) * f}, pill, 8);
     }
+};
+View* Strip_(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick, const ws& key) {
+    auto* bg = parent->Add(new StripBox()); bg->key = key; bg->lay = Lay::Uniform; bg->cols = std::max(1, std::min((int)items.size(), cols)); bg->bg = Fill(0x0A); bg->radius = 10; bg->pad = Thick(4); bg->gap = 2;
+    bg->pill = Glow(); bg->pos = (float)chosen;
+    if (auto f = g_slidePos.find(key); !key.empty() && f != g_slidePos.end() && chosen >= 0 && f->second != (float)chosen) { bg->pos = f->second; Anim(bg, &bg->pos, (float)chosen, 150); }
+    for (int i = 0; i < (int)items.size(); i++) {
+        auto* it = MkBox(bg, Lay::Overlay); it->hit = true; it->radius = 8; it->bgHover = SolidB(K::White, 0x14); bg->items.push_back(it);
+        auto* l = MkLabel(it, items[i], FText(items.size() <= 3 ? 12.5f : 13, 500)); l->ha = l->va = Al::Center; l->ta = TA::Center; l->margin = items.size() <= 3 ? Thick(1, 8) : Thick(6, 8);
+        it->onClick = [pick, i, bg] { Log(L"glide: press %d, slide from %.2f", i, bg->pos); if (bg->pos < 0) bg->pos = (float)i; else Anim(bg, &bg->pos, (float)i, 150); bg->Invalidate(); pick(i); };
+    }
+    return bg;
 }
+void Strip(View* parent, const std::vector<ws>& items, int chosen, int cols, std::function<void(int)> pick, const ws& key) { Strip_(parent, items, chosen, cols, std::move(pick), key); }
 }
+struct GlowLayer : View { ws key; ~GlowLayer() { dm::g_cardGlow[key] = opacity; } };   // a preset card's "on" layer; remembers where its fade was when the page is rebuilt
+static std::map<ws, float> g_hzNow;   // the Hz number each screen's readout was showing last
 struct DisplayPage : PageBase {
     DisplayPage(QuickPanel* p) : PageBase(p) {
-        bg = SolidC(dm::Raw(0x202226)); radius = 0; lay = Lay::Overlay; pad = Thick(0);   // DeskMode's dark panel
+        Log(L"glide: DisplayPage built"); bg = SolidC(dm::Raw(0x202226)); radius = 0; lay = Lay::Overlay; pad = Thick(0);   // DeskMode's dark panel
         auto* glowA = MkBox(this); glowA->bg = RadialRel(0.05f, 0.0f, 0.75f, 0.32f, {{0, dm::Raw(0x1167C4, 0x80)}, {1, dm::Raw(0x1167C4, 0)}}); glowA->hit = false;   // DeskMode's two soft glows
         auto* glowB = MkBox(this); glowB->bg = RadialRel(1.0f, 1.0f, 0.8f, 0.35f, {{0, dm::Raw(0x1FA7B9, 0x5A)}, {1, dm::Raw(0x1FA7B9, 0)}}); glowB->hit = false;
         auto* col = MkBox(this, Lay::V); col->pad = Thick(18, 16, 18, 14);
@@ -771,7 +788,7 @@ struct DisplayPage : PageBase {
             auto* hc = MkBox(hero, Lay::V);
             auto* t = MkBox(hc, Lay::H); t->bg = dm::Glow(); t->radius = 14; t->pad = Thick(8, 8); t->hit = true; t->tip = L"Change its refresh rate"; t->onClick = [p] { p->ShowDetail(MakeDeskModeRates(p), true); }; t->borderW = 1.5f; t->border = Col(0x7FD3FF, 0xA0);
             auto* sp = MkBox(t, Lay::H); sp->ha = Al::Center; sp->star = 1;
-            auto* n = MkLabel(sp, std::to_wstring(sc.hz), FDisp(34, 300)); n->va = Al::Center;
+            auto* n = MkLabel(sp, std::to_wstring(sc.hz), FDisp(34, 300)); n->va = Al::Center; hzr.push_back({sc.device, n, nullptr, sc.hz});
             auto* hz = MkLabel(sp, L"Hz", FText(12), Col(K::White, 0xB0)); hz->va = Al::End; hz->margin = Thick(4, 0, 0, 10);
             auto* stand = MkBox(hc); stand->fw = 34; stand->fh = 5; stand->radius = 2.5f; stand->ha = Al::Center; stand->bg = dm::Fill(0x22); stand->margin = Thick(0, 4, 0, 0);   // the monitor's little stand
             auto* nm = MkLabel(hc, sc.internal ? L"Built-in" : sc.name, FText(12), Col(K::White, 0xB0)); nm->ha = Al::Center; nm->margin = Thick(0, 6, 0, 0);
@@ -784,23 +801,23 @@ struct DisplayPage : PageBase {
         ws maxSub, easySub;
         for (auto& sc : scr) if (!sc.rates.empty()) maxSub += (maxSub.empty() ? L"" : L" + ") + std::to_wstring(PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)); maxSub += L"Hz";
         for (auto& sc : scr) if (!sc.rates.empty()) easySub += (easySub.empty() ? L"" : L" + ") + std::to_wstring(PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)); easySub += L"Hz"; if (S.dmEasySaverOn) easySub += L" \u00B7 saver";
-        Preset(pr, 0xEC4A, L"Go max", maxSub, atMax && pm == S.dmMaxMode, [this, scr] { Apply(scr, true); });
+        Preset(pr, 0xEC4A, L"Go max", maxSub, atMax && pm == S.dmMaxMode, [this, scr] { CountPreset(0); Apply(scr, true); });
         if (ext0) {   // DeskMode's "monitor first": the monitor at its best, the built-in screen at 60
             ws firstSub = L"60 + "; for (auto& sc : scr) if (!sc.internal && !sc.rates.empty()) firstSub += std::to_wstring(sc.rates.back()); firstSub += L"Hz";
             bool atFirst = true; for (auto& sc : scr) { if (sc.rates.empty()) continue; if (sc.internal ? sc.hz > 60 : sc.hz != sc.rates.back()) atFirst = false; }
             ws shortName = extName.substr(0, extName.find(L' '));
-            Preset(pr, 0xE7F4, shortName + L" first", firstSub, atFirst && !atMax && pm == 2, [this] { GUARD std::thread([this, w_] { DeskModeFirst(); UiPost([this, w_] { IFALIVE q->ShowDetail(MakeDisplayPage(q), true); }); }).detach(); });
+            Preset(pr, 0xE7F4, shortName + L" first", firstSub, atFirst && !atMax && pm == 2, [this] { CountPreset(1); GUARD std::thread([this, w_] { DeskModeFirst(); { auto sc_ = ScreenModes(); int pm_ = PowerModeNow(); UiPost([this, w_, sc_, pm_] { IFALIVE Sync(sc_, pm_); }); }; }).detach(); });
         }
-        Preset(pr, 0xEC48, L"Go easy", easySub, atEasy && pm == S.dmEasyMode, [this, scr] { Apply(scr, false); });
+        Preset(pr, 0xEC48, L"Go easy", easySub, atEasy && pm == S.dmEasyMode, [this, scr] { CountPreset(2); Apply(scr, false); });
         // power mode
         dm::Title(col, L"Power mode right now");
         auto* pc = dm::Card(col);
-        dm::Strip(pc, {L"Recommended", L"Better", L"Best"}, pm, 3, [this](int i) { Change({}, i); });
+        powerStrip = (dm::StripBox*)dm::Strip_(pc, {L"Recommended", L"Better", L"Best"}, pm, 3, [this](int i) { Change({}, i); }, L"dm-power");
 
         { int es = EnergySaverLast() /* never ask Windows on the UI thread */; if (es >= 0) {
             auto* r = MkBox(pc, Lay::H); r->margin = Thick(2, 12, 0, 0); auto* g = MkGlyph(r, 0xEBB4, 14, Col(K::White, 0xC0)); g->va = Al::Center; g->margin = Thick(0, 0, 10, 0);
             auto* l = MkLabel(r, L"Energy saver", FText(13.5f)); l->star = 1; l->va = Al::Center;
-            auto* t = r->Add(new Toggle()); t->va = Al::Center; t->Set(es == 1); t->onChange = [](bool on) { std::thread([on] { EnergySaverSet(on); }).detach(); }; } }
+            auto* t = r->Add(new Toggle()); esToggle = t; t->va = Al::Center; t->Set(es == 1); t->onChange = [](bool on) { std::thread([on] { EnergySaverSet(on); }).detach(); }; } }
         // the screens: each one's refresh rates and brightness, in one card (kept compact so the panel needs no scrolling)
         dm::Title(col, L"Screens");
         auto* bcard = dm::Card(col);
@@ -808,10 +825,10 @@ struct DisplayPage : PageBase {
             auto& sc = scr[si];
             auto* hh = MkBox(bcard, Lay::H); hh->margin = Thick(2, si ? 14 : 0, 0, 8);
             auto* nm = MkLabel(hh, sc.internal ? L"Built-in" : sc.name, FText(13.5f, 600)); nm->star = 1;
-            MkLabel(hh, Fmt(L"%d Hz", sc.hz), FText(12.5f), dm::Raw(0x7FD3FF));
+            { auto* rl = MkLabel(hh, Fmt(L"%d Hz", sc.hz), FText(12.5f), dm::Raw(0x7FD3FF)); for (auto& r : hzr) if (EqI(r.dev, sc.device)) r.row = rl; }
             std::vector<ws> rs; int chosen = -1; for (size_t i = 0; i < sc.rates.size(); i++) { rs.push_back(std::to_wstring(sc.rates[i])); if (sc.rates[i] == sc.hz) chosen = (int)i; }
             ws dev = sc.device; auto rates = sc.rates;
-            dm::Strip(bcard, rs, chosen, std::min<int>(8, (int)rs.size()), [this, dev, rates](int i) { Change({{dev, rates[i]}}, -1); });
+            rateStrips.push_back({sc.device, rates, (dm::StripBox*)dm::Strip_(bcard, rs, chosen, std::min<int>(8, (int)rs.size()), [this, dev, rates](int i) { CountTo(dev, rates[i]); Change({{dev, rates[i]}}, -1); }, L"dm-rate-" + dev)});
             Brightness(bcard, sc.device, L"");
         }
         if (scr.size() > 1) {   // both screens at once, keeping the gap between them (DeskMode's "both" slider)
@@ -826,6 +843,7 @@ struct DisplayPage : PageBase {
             };
         }
 
+        for (auto& r : hzr) if (auto f = g_hzNow.find(r.dev); f != g_hzNow.end() && (int)f->second != r.shown && r.row) { int to = r.shown; r.shown = (int)f->second; r.big->Set(std::to_wstring(r.shown)); r.row->Set(Fmt(L"%d Hz", r.shown)); CountTo(r.dev, to); }   // carry on from the number the old page was showing
     }
     std::map<ws, Slider*> sliders; std::map<ws, float> base; Slider* both = nullptr; Label* bothPct = nullptr; float bothBase = -1;
     void Brightness(View* card, const ws& dev, const ws& label) {   // the screen's brightness (the monitor over DDC/CI, like DeskMode), greyed when the screen doesn't allow it
@@ -834,29 +852,67 @@ struct DisplayPage : PageBase {
         auto* s = row->Add(new Slider()); s->star = 1; s->va = Al::Center; s->enabled = false; s->opacity = 0.5f;
         auto* pct = MkLabel(row, L"", FText(12.5f), Col(K::White, 0xB0)); pct->fw = 40; pct->ta = TA::Right; pct->va = Al::Center;
         sliders[dev] = s;
+        // The page is rebuilt after every DeskMode press and the monitor answers over DDC/CI only a moment later: start from what it said last time,
+        // or its slider blinks grey and empty on each press (sot 2026-12-13).
+        static std::map<ws, std::pair<bool, int>> last; if (auto it = last.find(dev); it != last.end()) { s->enabled = it->second.first; s->opacity = it->second.first ? 1.f : 0.5f; if (it->second.second >= 0) { s->value = (float)it->second.second; pct->Set(Fmt(L"%d%%", it->second.second)); base[dev] = (float)it->second.second; } }
         s->onChange = [this, dev, pct](float v, bool) { BrightSet(dev, (int)lroundf(v)); pct->Set(Fmt(L"%d%%", (int)lroundf(v))); base[dev] = v; bothBase = -1; };
         Mon m{}; bool found = false; for (auto& x : Monitors()) { MONITORINFOEXW mi{}; mi.cbSize = sizeof mi; if (GetMonitorInfoW(x.h, &mi) && EqI(mi.szDevice, dev)) { m = x; found = true; } }
         if (!found) return;
         GUARD BrightOpen(m, [this, w_, s, pct, dev](bool ok, int v) {
-            IFALIVE s->enabled = ok; s->opacity = ok ? 1.f : 0.5f; if (v >= 0) { s->Set((float)v); pct->Set(Fmt(L"%d%%", v)); base[dev] = (float)v; }
+            last[dev] = {ok, v}; IFALIVE s->enabled = ok; s->opacity = ok ? 1.f : 0.5f; if (v >= 0) { s->Set((float)v); pct->Set(Fmt(L"%d%%", v)); base[dev] = (float)v; }
             if (both && !base.empty()) { float avg = 0; for (auto& [k, b] : base) avg += b; avg /= base.size(); both->Set(avg); bothPct->Set(Fmt(L"%d%%", (int)lroundf(avg))); bothBase = -1; }
             Invalidate();
         });
     }
     void Preset(View* parent, wchar_t glyph, const ws& title, const ws& sub, bool on, std::function<void()> fn) {
-        auto* c = MkBox(parent, Lay::V); c->hit = true; c->radius = 14; c->pad = Thick(12, 10); c->borderW = 1; c->border = Col(K::White, on ? 0x60 : 0x1C);
-        c->bg = on ? dm::Glow() : dm::Fill(0x0C); c->bgHover = on ? dm::Glow() : dm::Fill(0x18); c->onClick = std::move(fn);
-        auto* disc = MkBox(c); disc->fw = disc->fh = 32; disc->radius = 16; disc->ha = Al::Start; disc->bg = SolidB(K::White, on ? 0x30 : 0x18);
+        auto* c = MkBox(parent, Lay::Overlay); c->hit = true; c->radius = 14; c->borderW = 1; c->border = Col(K::White, 0x1C); c->bg = dm::Fill(0x0C); c->bgHover = dm::Fill(0x18);
+        auto* hl = c->Add(new GlowLayer()); hl->key = title; hl->bg = dm::Glow(); hl->radius = 14; hl->borderW = 1; hl->border = Col(K::White, 0x60); hl->hit = false; hl->opacity = on ? 1.f : 0.f;
+        if (auto f = dm::g_cardGlow.find(title); f != dm::g_cardGlow.end() && f->second != hl->opacity) { float to = hl->opacity; hl->opacity = f->second; Anim(hl, &hl->opacity, to, 110); }   // the "on" look is a layer that glides in
+        int idx = (int)presetHl.size(); presetHl.push_back(hl);
+        c->onClick = [this, idx, fn = std::move(fn)] { for (int j = 0; j < (int)presetHl.size(); j++) Anim(presetHl[j], &presetHl[j]->opacity, j == idx ? 1.f : 0.f, 110); fn(); };
+        auto* in = MkBox(c, Lay::V); in->pad = Thick(12, 10);
+        auto* disc = MkBox(in); disc->fw = disc->fh = 32; disc->radius = 16; disc->ha = Al::Start; disc->bg = SolidB(K::White, 0x20);
         auto* g = MkGlyph(disc, glyph, 16); g->ha = g->va = Al::Center;
-        auto* t = MkLabel(c, title, FText(14.5f, 600)); t->margin = Thick(0, 8, 0, 1);
-        MkLabel(c, sub, FText(12), Col(K::White, 0xB0));
+        auto* t = MkLabel(in, title, FText(14.5f, 600)); t->margin = Thick(0, 8, 0, 1);
+        MkLabel(in, sub, FText(12), Col(K::White, 0xB0));
     }
-    void Apply(const std::vector<ScreenMode>&, bool max) { GUARD std::thread([this, w_, max] { DeskModeGo(max); UiPost([this, w_] { IFALIVE q->ShowDetail(MakeDisplayPage(q), true); }); }).detach(); }
+    std::vector<View*> presetHl; dm::StripBox* powerStrip = nullptr; Toggle* esToggle = nullptr;
+    struct RateStrip { ws dev; std::vector<int> rates; dm::StripBox* box; }; std::vector<RateStrip> rateStrips;
+    // After a change has landed the page is brought up to date in place (it used to be thrown away and rebuilt, which flashed): every highlight glides to what Windows now says.
+    void Sync(const std::vector<ScreenMode>& scr, int pm) {
+        if (scr.size() != hzr.size()) { q->ShowDetail(MakeDisplayPage(q), true); return; }   // a screen came or went: a different page
+        auto glide = [](dm::StripBox* b, int i) { if (i < 0) return; if (b->pos < 0) b->pos = (float)i; else Anim(b, &b->pos, (float)i, 150); b->Invalidate(); };
+        bool atMax = !scr.empty(), atEasy = !scr.empty(), atFirst = true;
+        for (auto& sc : scr) {
+            CountTo(sc.device, sc.hz);
+            for (auto& r : rateStrips) if (EqI(r.dev, sc.device)) { int k = -1; for (size_t i = 0; i < r.rates.size(); i++) if (r.rates[i] == sc.hz) k = (int)i; glide(r.box, k); }
+            if (sc.rates.empty()) continue;
+            if (sc.hz != PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)) atMax = false; if (sc.hz != PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)) atEasy = false;
+            if (sc.internal ? sc.hz > 60 : sc.hz != sc.rates.back()) atFirst = false;
+        }
+        if (powerStrip) glide(powerStrip, pm);
+        bool ext = std::any_of(scr.begin(), scr.end(), [](const ScreenMode& m) { return !m.internal; });
+        std::vector<bool> on; on.push_back(atMax && pm == S.dmMaxMode); if (ext) on.push_back(atFirst && !atMax && pm == 2); on.push_back(atEasy && pm == S.dmEasyMode);
+        for (size_t i = 0; i < presetHl.size() && i < on.size(); i++) Anim(presetHl[i], &presetHl[i]->opacity, on[i] ? 1.f : 0.f, 110);
+        int es = EnergySaverLast(); if (es >= 0 && esToggle) esToggle->Set(es == 1);
+    }
+    // The refresh readouts count to the new rate over ~110 ms from the moment of the press (the change itself takes a while to land), so the rate never just jumps.
+    struct HzRead { ws dev; Label* big; Label* row; int shown; }; std::vector<HzRead> hzr;
+    void CountTo(const ws& dev, int to) {
+        for (auto& r : hzr) if (EqI(r.dev, dev) && r.shown != to) {
+            GUARD size_t k = &r - hzr.data(); int from = r.shown; r.shown = to;
+            AnimFn(q, 110, Ease::CubicOut, [this, w_, k, from, to](float t) { IFALIVE int v = (int)lroundf(from + (to - from) * t); g_hzNow[hzr[k].dev] = (float)v; hzr[k].big->Set(std::to_wstring(v)); hzr[k].row->Set(Fmt(L"%d Hz", v)); });
+        }
+    }
+    void CountPreset(int kind) {   // 0 Go max, 1 monitor first, 2 Go easy: the rates DeskModeGo / DeskModeFirst are about to set
+        for (auto& sc : ScreenModes()) if (!sc.rates.empty()) CountTo(sc.device, PickRate(sc, kind == 0 ? (sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz) : kind == 1 ? (sc.internal ? S.dmEasyHz : S.dmMaxMonitorHz) : (sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)));
+    }
+    void Apply(const std::vector<ScreenMode>&, bool max) { GUARD std::thread([this, w_, max] { DeskModeGo(max); { auto sc_ = ScreenModes(); int pm_ = PowerModeNow(); UiPost([this, w_, sc_, pm_] { IFALIVE Sync(sc_, pm_); }); }; }).detach(); }
     void Change(std::vector<std::pair<ws, int>> want, int mode) {
         GUARD std::thread([this, w_, want, mode] {
             if (mode >= 0) SetPowerModeNow(mode);   // the power mode first: Windows reshuffles the screens when it changes
             if (!want.empty()) SetScreenRates(want);
-            UiPost([this, w_] { IFALIVE q->ShowDetail(MakeDisplayPage(q), true); });
+            { auto sc_ = ScreenModes(); int pm_ = PowerModeNow(); UiPost([this, w_, sc_, pm_] { IFALIVE Sync(sc_, pm_); }); };
         }).detach();
     }
 };

@@ -46,7 +46,7 @@ namespace Dock { void Register(HWND h, const RECT& mon, int hpx); void Reserve(H
 void Launch(const ws& target, const ws& args = L"", bool admin = false, const ws& dir = L"");   // async ShellExecute
 struct ScreenMode { ws device, name; bool internal = false; int hz = 0; std::vector<int> rates; };   // displaymode.cpp: DeskMode's core inside DeskBar
 std::vector<ScreenMode> ScreenModes(); bool SetScreenRates(const std::vector<std::pair<ws, int>>& want); int PowerModeNow(); void SetPowerModeNow(int mode);
-void OpenDeskModePanel(Wnd* from); void DeskModeGo(bool max); void DeskModeFirst(); void ToggleBorderless(HWND h); int PickRate(const ScreenMode& s, int want); void DeskModeTick(); void DeskModeHotkeysStart(); bool DeskModeAppRunning();
+void OpenDeskModePanel(Wnd* from); void DeskModeGo(bool max); void DeskModePower(int mode, int want, const wchar_t* who); void DeskModeFirst(); void ToggleBorderless(HWND h); int PickRate(const ScreenMode& s, int want); void DeskModeTick(); void DeskModeHotkeysStart(); bool DeskModeAppRunning();
 ws DeskDrawerExe();   // DeskDrawer's exe when it is the user's folder handler ("Open folders with DeskDrawer" is on), else empty
 bool ExplorerAsDeskDrawer(const ws& target, const ws& args, ws& arg);   // would this launch of File Explorer open DeskDrawer instead? arg = what to give it
 void OpenProps(const ws& path);

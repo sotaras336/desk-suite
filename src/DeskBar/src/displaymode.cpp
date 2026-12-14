@@ -129,13 +129,18 @@ void SetPowerModeNow(int mode) {
 // Go max: every screen at its highest rate, Best performance, Energy saver off. Go easy: 60 Hz (or the nearest below), Recommended, Energy saver on.
 // The rate a preset wants for a screen: 0 = its highest; otherwise that rate, or the nearest one below it (or its lowest).
 int PickRate(const ScreenMode& s, int want) { if (s.rates.empty()) return s.hz; if (want <= 0) return s.rates.back(); int hz = s.rates.front(); for (int r : s.rates) if (r <= want) hz = r; return hz; }
+// The power half of a preset: the power mode, then Energy saver (want: 1 on, 0 off, -1 leave it). Logged step by step: sot saw Energy saver flip instead of being set (2026-12-13).
+void DeskModePower(int mode, int want, const wchar_t* who) {
+    int before = EnergySaverIsOn(); SetPowerModeNow(mode); int mid = EnergySaverIsOn();
+    bool ok = want >= 0 && mid >= 0 && EnergySaverSet(want == 1);
+    Log(L"deskmode: %s: Energy saver %d before, %d after the power mode, wants %d, set %d, now %d", who, before, mid, want, ok, EnergySaverIsOn());
+}
 // Go max / Go easy, as chosen in DeskMode's settings: the rates, the power mode, Energy saver.
 void DeskModeGo(bool max) {
     std::lock_guard<std::recursive_mutex> lk(g_dmMu);
     std::vector<std::pair<ws, int>> want;
     for (auto& s : ScreenModes()) { if (s.rates.empty()) continue; want.push_back({s.device, PickRate(s, max ? (s.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz) : (s.internal ? S.dmEasyHz : S.dmEasyMonitorHz))}); }
-    SetPowerModeNow(max ? S.dmMaxMode : S.dmEasyMode);   // first: Windows reshuffles the screens when the power mode changes
-    if (EnergySaverIsOn() >= 0) { if (max && S.dmMaxSaverOff) EnergySaverSet(false); if (!max && S.dmEasySaverOn) EnergySaverSet(true); }
+    DeskModePower(max ? S.dmMaxMode : S.dmEasyMode, max ? (S.dmMaxSaverOff ? 0 : -1) : (S.dmEasySaverOn ? 1 : -1), max ? L"Go max" : L"Go easy");   // first: Windows reshuffles the screens when the power mode changes
     SetScreenRates(want); Log(L"deskmode: %s", max ? L"Go max" : L"Go easy");
 }
 
@@ -174,7 +179,7 @@ void DeskModeFirst() {
     std::lock_guard<std::recursive_mutex> lk(g_dmMu);
     std::vector<std::pair<ws, int>> want;
     for (auto& s : ScreenModes()) { if (s.rates.empty()) continue; want.push_back({s.device, PickRate(s, s.internal ? S.dmEasyHz : S.dmMaxMonitorHz)}); }
-    SetPowerModeNow(S.dmMaxMode); if (EnergySaverIsOn() >= 0) EnergySaverSet(false); SetScreenRates(want); Log(L"deskmode: monitor first");
+    DeskModePower(S.dmMaxMode, 0, L"monitor first"); SetScreenRates(want); Log(L"deskmode: monitor first");
 }
 
 // DeskMode's Ctrl+Alt+F: the window in front without its frame, covering its whole screen, so a game in "windowed" mode never switches the monitor's mode
