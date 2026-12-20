@@ -49,27 +49,39 @@ public static partial class DialogSwitch
 
     // ---------- style changes off the UI thread, in the order they were asked for ----------
 
-    private static readonly BlockingCollection<Action> Styles = new();
-    private static Thread? _styler;
+    // One helper per app thread: a hung app only holds up its own dialog's changes, never another app's (they all shared one queue, so one hung app left every later
+    // dialog see-through for as long as it hung). Idle helpers end after 20 s.
+    private static readonly Dictionary<uint, BlockingCollection<Action>> StyleQueues = new();
 
-    private static void Restyle(Action a)
+    private static void Restyle(IntPtr h, Action a)
     {
-        if (_styler == null)
+        uint tid = GetWindowThreadProcessId(h, out _);
+        lock (StyleQueues)
         {
-            _styler = new Thread(() => { foreach (var x in Styles.GetConsumingEnumerable()) try { x(); } catch { } }) { IsBackground = true, Name = "DeskDrawer dialog styles" };
-            _styler.Start();
+            if (!StyleQueues.TryGetValue(tid, out var q))
+            {
+                StyleQueues[tid] = q = new BlockingCollection<Action>();
+                new Thread(() =>
+                {
+                    while (true)
+                    {
+                        if (q.TryTake(out var x, 20000)) { try { x(); } catch { } }
+                        else lock (StyleQueues) { if (q.Count == 0) { StyleQueues.Remove(tid); return; } }
+                    }
+                }) { IsBackground = true, Name = "DeskDrawer dialog styles " + tid }.Start();
+            }
+            q.Add(a);
         }
-        Styles.Add(a);
     }
 
     /// See-through: layered with alpha 0. The style change goes to the helper thread; the alpha only works once the style is there, so it goes with it.
-    private static void MakeSeeThrough(IntPtr h) => Restyle(() => { if (!IsWindow(h)) return; SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x80000); SetLayeredWindowAttributes(h, 0, 0, 2); });
+    private static void MakeSeeThrough(IntPtr h) => Restyle(h, () => { if (!IsWindow(h)) return; SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x80000); SetLayeredWindowAttributes(h, 0, 0, 2); });
 
     /// Colours back. Alpha 255 is set at once (it doesn't wait for the app), and the layered style is taken off on the helper thread, after any fade still queued.
     private static void MakeOpaque(IntPtr h)
     {
         if ((GetWindowLong(h, -20) & 0x80000) != 0) SetLayeredWindowAttributes(h, 0, 255, 2);
-        Restyle(() => { if (!IsWindow(h)) return; SetLayeredWindowAttributes(h, 0, 255, 2); SetWindowLong(h, -20, GetWindowLong(h, -20) & ~0x80000); });
+        Restyle(h, () => { if (!IsWindow(h)) return; SetLayeredWindowAttributes(h, 0, 255, 2); SetWindowLong(h, -20, GetWindowLong(h, -20) & ~0x80000); });
     }
 
     // ---------- never leave a dialog hidden ----------
@@ -115,7 +127,8 @@ public static partial class DialogSwitch
     internal static string TestTextOf(IntPtr h) => TextOf(h);
     internal static void TestFade(IntPtr h) => FadeOut(h);
     internal static void TestReveal(IntPtr h) => Reveal(h);
-    internal static bool TestStylesDone(int ms) { var done = new ManualResetEventSlim(); Restyle(done.Set); return done.Wait(ms); }
+    internal static void TestMiss(IntPtr h) => Miss(h, "self-test");   // (returns at once; the log line is written on a pool thread)
+    internal static bool TestStylesDone(IntPtr h, int ms) { var done = new ManualResetEventSlim(); Restyle(h, done.Set); return done.Wait(ms); }
     internal static void TestForget(IntPtr h) { Faded.Remove(h); foreach (var t in Unanswered.Keys) Unanswered.TryRemove(t, out _); }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")] private static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, string l, uint flags, uint ms, out IntPtr result);

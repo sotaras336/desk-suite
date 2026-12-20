@@ -14,7 +14,7 @@ namespace DeskDrawer;
 /// (your own tabs and window size stay as they were) and never goes to the background.
 public partial class MainWindow
 {
-    public sealed record PickRequest(string Folder, string Name, string Button, string[] Types, int TypeIndex, string Title, int L, int T, int R, int B);
+    public sealed record PickRequest(string Folder, string Name, string Button, string[] Types, int TypeIndex, string Title, int L, int T, int R, int B, bool IsFolder = false);   // IsFolder: the dialog asks for a folder (read from its structure: its button can say anything, "Upload" in Chrome-based apps)
 
     private PickRequest? _pick;
     private string[] _pickPatterns = Array.Empty<string>(); private int _pickType; private bool _pickAll, _pickSave;
@@ -26,9 +26,9 @@ public partial class MainWindow
     /// which is the lag you saw. Showing a window that has been drawn before takes a fraction of that.
     private static MainWindow? _spare;
 
-    public static MainWindow ForPick(string folder, string name, string button, string[] types, int typeIndex, string title, int l, int t, int r, int b)
+    public static MainWindow ForPick(string folder, string name, string button, string[] types, int typeIndex, string title, int l, int t, int r, int b, bool isFolder = false)
     {
-        var req = new PickRequest(folder, name, string.IsNullOrWhiteSpace(button) ? "Open" : button, types, typeIndex, title, l, t, r, b);
+        var req = new PickRequest(folder, name, string.IsNullOrWhiteSpace(button) ? "Open" : button, types, typeIndex, title, l, t, r, b, isFolder);
         var w = _spare ?? new MainWindow(req); _spare = null; w.PickUse(req); return w;
     }
 
@@ -48,6 +48,7 @@ public partial class MainWindow
         var helper = new WindowInteropHelper(this);
         if (helper.Handle != IntPtr.Zero) PickCentre(); else { Left = -32000; Top = -32000; helper.EnsureHandle(); }   // drawn before: put it in place first, then show it (no step off screen)
         // Hidden until it has drawn the new folder: a window shown again shows an empty grey box (no glass, nothing in it) until WPF's first frame, 150-650 ms on sot's PC.
+        ApplyChrome();   // the window may have been built (and kept ready) under another colour: dark/light frame, glass on or off
         Cloak(true); _pickCloaked = true;
         { var h = helper.Handle; if (h != IntPtr.Zero) PickSetWindowLong(h, -16 /*GWL_STYLE*/, PickGetWindowLong(h, -16) & ~0x20000 /*WS_MINIMIZEBOX*/); }   // Win+M and the window menu skip it too
         Show(); PickFront();
@@ -74,13 +75,14 @@ public partial class MainWindow
         var me = new WindowInteropHelper(this).Handle; var fg = PickGetForegroundWindow();
         if (me == IntPtr.Zero || fg == me) return;
         uint mine = PickGetCurrentThreadId(), theirs = PickGetWindowThreadProcessId(fg, IntPtr.Zero);
-        bool joined = theirs != 0 && theirs != mine && PickAttachThreadInput(mine, theirs, true);
+        bool joined = theirs != 0 && theirs != mine && !PickIsHungAppWindow(fg) && PickAttachThreadInput(mine, theirs, true);   // never join the input of an app that is not answering: that would stall this window too
         try { PickSetForegroundWindow(me); Activate(); }
         finally { if (joined) PickAttachThreadInput(mine, theirs, false); }
     }
     [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")] private static extern IntPtr PickGetForegroundWindow();
     [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool PickSetForegroundWindow(IntPtr h);
     [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] private static extern uint PickGetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll", EntryPoint = "IsHungAppWindow")] private static extern bool PickIsHungAppWindow(IntPtr h);
     [DllImport("user32.dll", EntryPoint = "AttachThreadInput")] private static extern bool PickAttachThreadInput(uint a, uint b, bool attach);
     [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")] private static extern uint PickGetCurrentThreadId();
 
@@ -104,6 +106,7 @@ public partial class MainWindow
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape && (Keyboard.FocusedElement is not TextBox || Keyboard.FocusedElement == PickName) && !InSearch) { Close(); e.Handled = true; }
+            else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None && e.OriginalSource is not (TextBox or ListViewItem or Button or ComboBox) && !(e.OriginalSource is ListView && Sel().Count > 0) && !(e.OriginalSource is DependencyObject o0 && ItemsControl.ContainerFromElement(List, o0) != null)) { PickCommit(); e.Handled = true; }   // the cursor is on the tree (after clicking Quick access) or nowhere: Enter saves in the open folder, as in the name box
             else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.T or Key.W) e.Handled = true;   // no tabs here: a hidden second tab would only confuse
         };
     }
@@ -124,6 +127,8 @@ public partial class MainWindow
     /// Takes one dialog's request: its folder, name, button, file types and title. The window may have answered another dialog before: everything of that one is reset.
     private void PickUse(PickRequest req)
     {
+        // a folder that can't be reached (a network share that is off, a removed drive) would only flash an error and leave the picker in the PREVIOUS dialog's folder: a Save would go there unseen
+        if (!IsVirtual(req.Folder) && !Reach.Dir(req.Folder)) req = req with { Folder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) };
         _pick = req; var p = req; Result = null; _pickAnswered = false; _pickAll = false; OnAnswer = null;
         RefreshPins();   // the picker is built ahead of time and reused: read the pins again, or folders pinned since then are missing
         if (_tabs.Count > 0) { foreach (var t in _tabs.Skip(1).ToList()) _tabs.Remove(t); Activate(_tabs[0]); Search.Text = ""; _tab.Filter = "";
@@ -134,7 +139,7 @@ public partial class MainWindow
         _pickPatterns = _pickType >= 0 && _pickType < p.Types.Length ? DialogSwitch.PatternsOf(p.Types[_pickType]) : Array.Empty<string>();
         Title = "DeskDrawer · " + (string.IsNullOrWhiteSpace(p.Title) ? p.Button : p.Title); PickHeadTitle.Text = string.IsNullOrWhiteSpace(p.Title) ? p.Button : p.Title; PickHeadApp.Text = "";
         WindowState = WindowState.Normal;
-        _pickFolder = p.Button.Contains("Folder", StringComparison.OrdinalIgnoreCase);   // a folder picker (Quartus' "Select Folder"): the answer is a folder
+        _pickFolder = p.IsFolder || p.Button.Contains("Folder", StringComparison.OrdinalIgnoreCase);   // a folder picker (Quartus' "Select Folder"): the answer is a folder
         PickOk.Content = p.Button; PickName.Text = _pickFolder ? "" : p.Name; PickLabel.Text = _pickFolder ? "Folder" : "File name";
         PickName.ToolTip = _pickFolder ? "Leave it empty to choose the folder that is open, or type a path" : null;
         PickTypeBox.Visibility = p.Types.Length == 0 ? Visibility.Collapsed : Visibility.Visible; PickShowType();
@@ -249,9 +254,17 @@ public partial class MainWindow
     public Action<MainWindow>? OnAnswer;
     private bool _pickAnswered;
     /// Done with this dialog: hidden and kept for the next one.
-    internal void FinishPick() { Hide(); if (_pickCloaked) { _pickCloaked = false; Cloak(false); } _spare ??= this; }
+    internal void FinishPick()
+    {
+        Hide(); if (_pickCloaked) { _pickCloaked = false; Cloak(false); }
+        if (_spare == null) _spare = this;
+        else if (_spare != this) { _pickDestroy = true; Dispatcher.BeginInvoke(Close); }   // a second spare would stay hidden for good: closed for real
+    }
+    private bool _pickDestroy;
+    internal bool PickAnswered => _pickAnswered;
     private bool PickClosing()
     {
+        if (_pickDestroy) return false;
         if (!_pickAnswered) { _pickAnswered = true; PickRememberSize(); Left = -32000; Top = -32000; var a = OnAnswer; Dispatcher.BeginInvoke(() => { if (a != null) a(this); else FinishPick(); }); }   // after the close request has returned: closing from inside it crashed
         return true;   // never really closes: it steps off screen until FinishPick hides it
     }

@@ -31,7 +31,7 @@ public static partial class SelfTest
             check("dialog safety: a hung app can't freeze DeskDrawer (reading its dialog gives up, then skips it)", first < 1600 && second < 150, $"({first} ms, then {second} ms; it used to wait as long as the app hung)");
             check("dialog safety: making a hung app's dialog see-through and back doesn't wait for it", styles < 150, $"({styles} ms)");
             d.Invoke(() => { });   // waits until the "app" has woken up
-            bool settled = DialogSwitch.TestStylesDone(5000);   // and the queued see-through on / off has reached it
+            bool settled = DialogSwitch.TestStylesDone(h, 5000);   // and the queued see-through on / off has reached it
             bool back = settled && Visible(h) && !Layered(h);
             check("dialog safety: once the app answers again, its dialog is shown normally", back, "");
             DialogSwitch.TestForget(h);

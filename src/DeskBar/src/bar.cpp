@@ -447,10 +447,15 @@ void BarsWorkAreaUpkeep() {
     if (g_dev) return;
     // A full-screen game on ANY screen: hands off every screen. Windows drops the other screen's work area while one is up (log 2026-12-06, Fortnite)
     // and each forced reset below made Explorer pop its taskbar up on that screen every 15 s, and broadcast a settings change into the game.
-    for (auto& b : g_bars) if (b->hiddenFs) return;
+    // A full-screen app on one screen used to stop the repair on EVERY screen. After a signal drop + replug (17 Dec 2026) the other screen's strip stayed lost and a maximized window ran under the bar.
+    // Now: the screen with the full-screen app is left alone; any other screen whose strip is lost gets the quiet appbar re-register only (never SPI_SETWORKAREA or a broadcast: those poked the game and popped Explorer's taskbar up, Fortnite 2026-12-06), at most 3 times per full-screen episode.
+    bool anyHidden = false; for (auto& b : g_bars) if (b->hiddenFs) anyHidden = true;
+    static int hiddenTries = 0; if (!anyHidden) hiddenTries = 0;
     for (auto& b : g_bars) {
         MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(b->hmon, &mi)) continue;   // that screen is gone (the bars rebuild on the next tick): an empty rectangle here would be handed to Windows as the work area
         RECT want = BarWorkAreaOn(mi.rcMonitor, b->scale);
+        if (b->hiddenFs) continue;
+        if (anyHidden) { if (!EqualRect(&want, &mi.rcWork) && hiddenTries < 3) { hiddenTries++; Log(L"bar %d: work area lost (%d..%d of %d) while another screen has a full-screen window, re-registering quietly (%d/3)", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, hiddenTries); Dock::Remove(b->hwnd); Dock::Register(b->hwnd, b->mon, b->HeightPx()); } continue; }
         if (b->hmon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)) {   // main screen = the PRIMARY one (where Explorer's taskbar lives), not the leftmost: docked, the Surface sits left of the LG and the forced SPI route below made Explorer pop its taskbar up every ~6 s on the LG. Re-claim the strip through the appbar protocol, not SPI_SETWORKAREA. Without the strip, maximized windows run under the bar.
             static int miss = 0; static uint64_t lastForce = 0;
             if (EqualRect(&want, &mi.rcWork)) { miss = 0; continue; }

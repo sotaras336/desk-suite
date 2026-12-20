@@ -1081,7 +1081,7 @@ public partial class MainWindow : Window
     private void List_KeyDown(object s, KeyEventArgs e)
     {
         if (Keyboard.FocusedElement is TextBox) return;
-        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Alt) == 0) { OpenSelected(); e.Handled = true; }
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Alt) == 0) { OpenSelected(fromKey: true); e.Handled = true; }
         else if (e.Key == Key.Back) { GoUp(); e.Handled = true; }
         else if (e.Key == Key.Escape && InSearch) { Navigate(SearchParts(_tab.Current!).Root); e.Handled = true; }   // out of the results, back to the folder you searched from
     }
@@ -1116,9 +1116,11 @@ public partial class MainWindow : Window
         if (en != null && List.SelectedItems.Count == 1 && List.SelectedItems[0] == en && !en.IsRenaming && _tab.Entries?.Contains(en) == true) BeginRename(en);
     }
 
-    private void OpenSelected()
+    private void OpenSelected() => OpenSelected(false);
+    private void OpenSelected(bool fromKey)
     {
         var sel = Sel(); if (sel.Count == 0) return;
+        if (sel[0].IsDir && _pick != null && _pickFolder && fromKey && sel.Count == 1) { PickDone(new List<string> { sel[0].FullPath }); return; }   // a folder picker: Enter on the selected folder chooses it (a double click still goes into it)
         if (sel[0].IsDir) { Navigate(sel[0].FullPath); return; }
         if (sel.Count == 1 && FolderBehind(sel[0].FullPath) is { } linked) { Navigate(linked); return; }   // a shortcut to a folder opens here, in the picker too
         if (_pick != null) { PickDone(sel.Where(x => !x.IsDir).Select(x => x.FullPath).ToList()); return; }   // picker mode: the files are the answer

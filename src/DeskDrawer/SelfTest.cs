@@ -238,6 +238,8 @@ public static partial class SelfTest
         }
         { var (l, r) = MainWindow.Halves(0, 0, 1921, 1040); Check("side by side splits a screen into two halves that cover it", l == "0,0,960,1040" && r == "960,0,961,1040", l + " | " + r); }
         DialogSafety((n, ok, x) => Check(n, ok, x));   // SelfTest.Guard.cs
+        DialogStyler((n, ok, x) => Check(n, ok, x));   // SelfTest.Styler.cs
+        PickFolderMode((n, ok, x) => Check(n, ok, x));
         {   // a broken settings file: kept aside as .unreadable, the copy from the save before is used; a file held open by another program is waited for, never written over
             string d = Path.Combine(Path.GetTempPath(), "dd-settings-test-" + Environment.ProcessId); Directory.CreateDirectory(d); string f = Path.Combine(d, "settings.json");
             try

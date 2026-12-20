@@ -19,6 +19,22 @@ public static partial class DialogSwitch
     private static readonly Dictionary<IntPtr, Mutex> Owned = new();   // one named lock per dialog: with two DeskDrawers running (a trial and the installed one) only one answers
     private static MainWindow? _picker;
     private static readonly Dictionary<IntPtr, string> LastIn = new();   // app window -> folder its last Save / Open went to: the next dialog from that same window starts there
+    private static Dictionary<string, string>? _lastApp;   // app (exe name) -> folder its last Save / Open went to; kept in picker-last.txt, so it survives restarts and covers dialogs with no owner window
+    private static readonly string LastFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskDrawer", "picker-last.txt");
+    private static Dictionary<string, string> LastApp()
+    {
+        if (_lastApp != null) return _lastApp;
+        _lastApp = new(StringComparer.OrdinalIgnoreCase);
+        try { foreach (var l in File.ReadAllLines(LastFile)) { int t = l.IndexOf('\t'); if (t > 0) _lastApp[l[..t]] = l[(t + 1)..]; } } catch { }
+        return _lastApp;
+    }
+    private static string AppKey(IntPtr dlg) { try { GetWindowThreadProcessId(dlg, out uint pid); using var pr = System.Diagnostics.Process.GetProcessById((int)pid); return pr.ProcessName; } catch { return ""; } }
+    private static void RememberApp(string app, string dir)
+    {
+        if (app.Length == 0 || dir.Length == 0) return;
+        var m = LastApp(); m[app] = dir;
+        try { Directory.CreateDirectory(Path.GetDirectoryName(LastFile)!); File.WriteAllLines(LastFile, m.Select(k => k.Key + "\t" + k.Value)); } catch { }
+    }
     private static readonly HashSet<IntPtr> LeftAlone = new();   // dialogs that stayed on screen as Windows' own (the picker was busy with another): you may have used them already
 
     private static bool TryTakeOver(IntPtr dlg)
@@ -26,11 +42,12 @@ public static partial class DialogSwitch
         foreach (var h in Taken.Where(h => !IsWindow(h)).ToList()) { Taken.Remove(h); Faded.Remove(h); if (Owned.Remove(h, out var old)) old.Dispose(); }
         LeftAlone.RemoveWhere(h => !IsWindow(h));
         if (Taken.Contains(dlg)) return false;
-        if (_picker != null) { LeftAlone.Add(dlg); return false; }
+        if (_picker != null) { LeftAlone.Add(dlg); Miss(dlg, "left to Windows: another picker is still open (or being put away)"); return false; }
         var d = Describe(dlg);
         var mx = new Mutex(true, "Local\\DeskDrawerPicker" + dlg.ToInt64(), out bool mine);
-        if (!mine) { mx.Dispose(); return false; }   // another DeskDrawer already took this one
+        if (!mine) { mx.Dispose(); Miss(dlg, "left alone: another DeskDrawer already has this dialog"); return false; }   // another DeskDrawer already took this one
         Owned[dlg] = mx; Taken.Add(dlg);
+        MainWindow? p = null;
         try
         {
             foreach (var w in LastIn.Keys.Where(w => !IsWindow(w)).ToList()) LastIn.Remove(w);
@@ -41,12 +58,14 @@ public static partial class DialogSwitch
             string here = FolderPathOf(d.Folder); bool own = Reach.Dir(here);
             bool used = LeftAlone.Remove(dlg);   // it was on screen as Windows' own dialog: it starts where you left it
             string fallback = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            string start = used && own ? here
-                : owner != IntPtr.Zero && LastIn.TryGetValue(owner, out var last) && Reach.Dir(last) ? last
-                : own ? here : fallback;
+            // Order: where this very window last saved / opened, then where this app last did (also for dialogs with no owner window, and after a restart), then the dialog's own
+            // folder, then Documents. The dialog's own folder is often unreadable for the first 100 ms (Chrome), so a remembered folder also keeps the picker from opening in Documents and jumping.
+            string app = AppKey(dlg);
+            string remembered = owner != IntPtr.Zero && LastIn.TryGetValue(owner, out var last) && Reach.Dir(last) ? last : LastApp().TryGetValue(app, out var la) && Reach.Dir(la) ? la : "";
+            string start = used && own ? here : remembered.Length > 0 ? remembered : own ? here : fallback;
             GetWindowRect(dlg, out var r);
             var sw0 = System.Diagnostics.Stopwatch.StartNew();
-            var p = MainWindow.ForPick(start, d.Name, d.Button, d.Types, d.TypeIndex, d.Title, r.Left, r.Top, r.Right, r.Bottom);
+            p = MainWindow.ForPick(start, d.Name, d.Button, d.Types, d.TypeIndex, d.Title, r.Left, r.Top, r.Right, r.Bottom, IsFolderPick(dlg));
             _picker = p; p.PickFor(AppNameOf(dlg));
             p.OnAnswer = pw => Answer(dlg, pw);
             long built = sw0.ElapsedMilliseconds;
@@ -54,10 +73,12 @@ public static partial class DialogSwitch
             // another window to activate (the app that asked is disabled while its dialog is open): some other app jumped in front of it and the picker lost the keyboard.
             p.PickShow();
             ShowWindow(dlg, 0 /*SW_HIDE*/); FadeOut(dlg); Guard(dlg); KeepHidden(dlg, p);   // see-through as well: an app that shows its dialog again (Word, WinForms) can no longer flash it
+            Note(dlg, $"start folder: \"{start}\" (dialog shows \"{d.Folder}\" = \"{here}\", readable {own}, remembered \"{remembered}\", owner {owner})");
             LateName(dlg, p, d.Name, 0); if (start == fallback && !own) LateFolder(dlg, p, start, 0); p.Dispatcher.BeginInvoke(() => Note(dlg, $"taken over, picker ready in {built} ms, drawn after {sw0.ElapsedMilliseconds} ms"), System.Windows.Threading.DispatcherPriority.ContextIdle);
             return true;
         }
-        catch (Exception ex) { _picker = null; Miss(dlg, "the picker could not open: " + ex.Message); Reveal(dlg); Released(dlg); return false; }
+        catch (Exception ex) { _picker = null; try { if (p != null) { p.OnAnswer = null; p.FinishPick(); } } catch { } Miss(dlg, "the picker could not open: " + ex.Message);   // a picker already on screen goes away with it, not left open (Topmost) over the dialog that comes back
+             Reveal(dlg); Released(dlg); return false; }
     }
 
     /// The picker was answered (or cancelled). Order matters, and getting it wrong is what hid the app: the answer goes into the dialog while the picker still owns the
@@ -66,29 +87,35 @@ public static partial class DialogSwitch
     private static void Answer(IntPtr dlg, MainWindow pw)
     {
         try { AnswerNow(dlg, pw); }
-        catch (Exception ex) { Miss(dlg, "answering failed: " + ex.Message); try { pw.FinishPick(); } catch { } Reveal(dlg); Released(dlg); }   // whatever went wrong, the app's own dialog comes back
+        catch (Exception ex) { Miss(dlg, "answering failed: " + ex.Message); try { pw.FinishPick(); } catch { } _picker = null; Reveal(dlg); Released(dlg); }   // whatever went wrong, the app's own dialog comes back
     }
 
     private static void AnswerNow(IntPtr dlg, MainWindow pw)
     {
-        _picker = null;   // KeepHidden stops; a new dialog may be taken over again
+        // _picker stays set until the picker is really put away (below): clearing it here let a dialog that showed up in the next 2.4 s start a second picker while this one still held the foreground
         IntPtr owner = IsWindow(dlg) ? GetWindow(dlg, 4 /*GW_OWNER*/) : IntPtr.Zero;
-        if (!IsWindow(dlg)) { Released(dlg); pw.FinishPick(); return; }
+        if (!IsWindow(dlg)) { Released(dlg); pw.FinishPick(); _picker = null; return; }
         if (pw.Result is { Count: > 0 } paths)
         {
-            if (owner != IntPtr.Zero) LastIn[owner] = pw.PickIsFolder ? paths[0] : Path.GetDirectoryName(paths[0]) ?? "";
+            string went = pw.PickIsFolder ? paths[0] : Path.GetDirectoryName(paths[0]) ?? "";
+            if (owner != IntPtr.Zero) LastIn[owner] = went;
+            RememberApp(AppKey(dlg), went);
             Fill(dlg, paths, pw.TypeIndex, follow: false, folder: pw.PickIsFolder);
         }
         else PressCancel(dlg);
         WaitGone(dlg, owner, 0,
-            gone: () => { Released(dlg); BringBack(owner); pw.FinishPick(); },
-            still: () => { pw.FinishPick(); Reveal(dlg); Released(dlg); SetForegroundWindow(dlg); });   // the app has something to say (replace this file? bad name?): its own dialog shows it
+            gone: () => { Released(dlg); BringBack(owner); pw.FinishPick(); _picker = null; },
+            still: () => { Miss(dlg, HasPrompt(dlg) ? "answered; the app asked something (replace this file? bad name?): its own dialog is shown again" : "answered, but the dialog was still there after 2.4 s and nothing was asked: it is shown again"); pw.FinishPick(); _picker = null; Reveal(dlg); Released(dlg); SetForegroundWindow(dlg); });   // the app has something to say (replace this file? bad name?): its own dialog shows it
     }
 
     /// Gone = the window is destroyed, or the app that owns it is usable again (its modal loop ended). Still there after 2.4 s = the app is asking something.
     private static void WaitGone(IntPtr dlg, IntPtr owner, int n, Action gone, Action still) => After(30, () => { if (!IsWindow(dlg) || (n > 3 && owner != IntPtr.Zero && IsWindowEnabled(owner) && !IsWindowVisible(dlg))) gone(); else if (n >= 80) still(); else WaitGone(dlg, owner, n + 1, gone, still); });
 
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
+
+    /// The app is asking something ("replace this file?", "bad name"): a visible message box owned by the dialog. It used to wait up to 2.4 s before the dialog came back to show it.
+    private static bool HasPrompt(IntPtr dlg) { bool found = false; EnumWindows((h, _) => { if (IsWindowVisible(h) && GetWindow(h, 4) == dlg && ClassOf(h) == "#32770") { found = true; return false; } return true; }, IntPtr.Zero); return found; }
 
     /// The dialog is taken over the moment it appears, often before the app has put the file name in it (Chrome, Office and WinForms fill it in a moment later):
     /// the picker then opened with an empty name. For two seconds the hidden dialog's name box is read again, and a name that turns up is put in the picker,
@@ -96,19 +123,32 @@ public static partial class DialogSwitch
     private static void LateName(IntPtr dlg, MainWindow pw, string shown, int n) => After(n == 0 ? 60 : 100, () =>
     {
         if (_picker != pw || !IsWindow(dlg) || n >= 20) return;
-        IntPtr edit = FindNameBox(dlg); string now = edit == IntPtr.Zero ? "" : TextOf(edit);
-        if (now.Length > 0 && now != shown) { if (pw.PickLateName(shown, now)) Note(dlg, $"the app filled in the name {(n + 1) * 100} ms after the dialog appeared"); return; }
-        LateName(dlg, pw, shown, n + 1);
+        Off(() => { IntPtr edit = FindNameBox(dlg); return edit == IntPtr.Zero ? "" : TextOf(edit); }, now =>   // reading another app's window can take a second: not on the picker's thread
+        {
+            if (_picker != pw || !IsWindow(dlg)) return;
+            if (now.Length > 0 && now != shown) { if (pw.PickLateName(shown, now)) Note(dlg, $"the app filled in the name {(n + 1) * 100} ms after the dialog appeared"); return; }
+            LateName(dlg, pw, shown, n + 1);
+        });
     });
+
+    /// work runs on a pool thread, then() back on the UI thread.
+    private static void Off<T>(Func<T> work, Action<T> then)
+    {
+        var d = Dispatcher.CurrentDispatcher;
+        System.Threading.Tasks.Task.Run(() => { T r; try { r = work(); } catch { r = default!; } d.BeginInvoke(() => then(r)); });
+    }
 
     /// Taken over so early that its address bar was still empty: for two seconds it is read again, and the folder that turns up is opened in the picker, unless you have
     /// already gone somewhere else in it yourself.
     private static void LateFolder(IntPtr dlg, MainWindow pw, string openedIn, int n) => After(n == 0 ? 60 : 100, () =>
     {
         if (_picker != pw || !IsWindow(dlg) || n >= 20) return;
-        string now = FolderPathOf(Describe(dlg).Folder);
-        if (Reach.Dir(now)) { if (pw.PickLateFolder(openedIn, now)) Note(dlg, $"the dialog's folder could be read {(n + 1) * 100} ms after it appeared"); return; }
-        LateFolder(dlg, pw, openedIn, n + 1);
+        Off(() => { string p = FolderPathOf(Describe(dlg).Folder); return Reach.Dir(p) ? p : ""; }, now =>
+        {
+            if (_picker != pw || !IsWindow(dlg)) return;
+            if (now.Length > 0) { if (pw.PickLateFolder(openedIn, now)) Note(dlg, $"the dialog's folder could be read {(n + 1) * 100} ms after it appeared"); return; }
+            LateFolder(dlg, pw, openedIn, n + 1);
+        });
     });
 
     /// The folder the dialog's address bar shows, as a path. Ordinary folders show their path, but Windows' own folders show only their name ("Downloads", "Λήψεις" in Greek,
@@ -140,7 +180,7 @@ public static partial class DialogSwitch
     /// picker closes as a cancel. It used to stay open for good, a picker for an app that no longer existed.
     private static void KeepHidden(IntPtr dlg, MainWindow p) => After(250, () =>
     {
-        if (_picker != p) return;
+        if (_picker != p || p.PickAnswered) return;   // (answered: the answer is being typed in and the dialog is meant to go away)
         if (!IsWindow(dlg)) { Miss(dlg, "the dialog went away while the picker was open (its app closed it or quit): picker closed"); p.Close(); return; }
         if (IsWindowVisible(dlg)) ShowWindow(dlg, 0); KeepHidden(dlg, p);
     });
@@ -158,6 +198,10 @@ public static partial class DialogSwitch
         if (pats.Any(s => s == "*.*" || s == "*")) pats.Clear();   // "All files"
         return pats.ToArray();
     }
+
+    /// A dialog that asks for a FOLDER (Select Folder, an app's "upload folder"): its name box has the control id 1152, an Open dialog's 1148 and a Save dialog's 1001. Its button can say anything,
+    /// so the label is no help ("Upload" in Chrome-based apps).
+    internal static bool IsFolderPick(IntPtr dlg) { bool f = false; EnumChildWindows(dlg, (c, _) => { if (GetDlgCtrlID(c) == 1152 && ClassOf(c) == "Edit") f = true; return !f; }, IntPtr.Zero); return f; }
 
     /// What the dialog looks like from outside: the folder it is in, the file name it holds, the label of its default button, its file-type list (and which one is chosen), its title.
     public static (string Folder, string Name, string Button, string[] Patterns, string Title, string[] Types, int TypeIndex) Describe(IntPtr dlg)
@@ -199,7 +243,7 @@ public static partial class DialogSwitch
     public static void Fill(IntPtr dlg, List<string> paths, int typeIndex = -1, bool follow = true, bool folder = false)
     {
         IntPtr edit = FindNameBox(dlg), owner = GetWindow(dlg, 4 /*GW_OWNER*/);
-        if (edit == IntPtr.Zero) { Reveal(dlg); return; }
+        if (edit == IntPtr.Zero) { Miss(dlg, "answer dropped: the dialog has no file-name box any more; its own dialog is shown again"); Reveal(dlg); return; }
         IntPtr ok = IntPtr.Zero;
         EnumChildWindows(dlg, (c, _) => { if (ClassOf(c) == "Button" && GetDlgCtrlID(c) == 1) { ok = c; return false; } return true; }, IntPtr.Zero);
         if (typeIndex >= 0) SetType(dlg, typeIndex);
@@ -243,8 +287,16 @@ public static partial class DialogSwitch
     private static void StartEarly()
     {
         if (_earlyHook != IntPtr.Zero) return;
-        _early = (_, ev, hwnd, obj, child, _, _) => { if (_takeOver && obj == 0 && child == 0) { if (ev == 0x8000) { if (ClassOf(hwnd) == "#32770") Created(hwnd); } else if (ev == 0x8002) Early(hwnd); } };
+        _early = (_, ev, hwnd, obj, child, _, _) => { if (_takeOver && obj == 0 && child == 0) { if (ev == 0x8000) { if (ClassOf(hwnd) == "#32770") Created(hwnd); } else if (ev == 0x8002) Early(hwnd); else if (ev == 0x8001) Forget(hwnd); } };
         _earlyHook = SetWinEventHook(0x8000 /*EVENT_OBJECT_CREATE*/, 0x8002 /*..EVENT_OBJECT_SHOW*/, IntPtr.Zero, _early, 0, 0, 0);
+    }
+
+    /// A window is destroyed: its handle may be given to a new window, which must not be taken for the old one ("already taken over", "already see-through").
+    private static void Forget(IntPtr h)
+    {
+        if (Taken.Count + Faded.Count + LeftAlone.Count + Owned.Count + LastIn.Count == 0) return;
+        Taken.Remove(h); Faded.Remove(h); LeftAlone.Remove(h); LastIn.Remove(h);
+        if (Owned.Remove(h, out var m)) m.Dispose();
     }
 
     private static void StopEarly() { if (_earlyHook != IntPtr.Zero) { UnhookWinEvent(_earlyHook); _earlyHook = IntPtr.Zero; } }
@@ -282,8 +334,8 @@ public static partial class DialogSwitch
             if (n >= 2 && IsWindowVisible(h) && HasView(h) && FindNameBox(h) == IntPtr.Zero) { Unfade(h); return; }   // shown (so fully built), but no file-name box: some other dialog, give it back at once. Not before it shows: a Save dialog adds its name box last
             if (n >= 3 && IsWindowVisible(h) && !LooksLikeFileDialog(h)) { Unfade(h); return; }   // shown without any of a file dialog's parts (a settings window, a wizard): back at once. Not before: a Save dialog adds those parts late
             if (IsWindowVisible(h)) { GetWindowRect(h, out var rr); if (rr.Right - rr.Left < 400 || rr.Bottom - rr.Top < 250) { Unfade(h); return; } }   // a message box and the like: small, leave it alone
-            if (n == 62) Unfade(h);   // never invisible longer than 2.5 s: a slow dialog shows normally and is still taken over if it turns into a file dialog
-            if (n >= 125) { if (Faded.Contains(h)) Unfade(h); Miss(h, "not a file dialog (or never finished building) after 5 s"); } else Poll(h, n + 1);
+            if (n == 62 && IsWindowVisible(h)) Unfade(h);   // a window you can SEE never stays see-through for long; one that is not shown yet is harmless, and a slow app (Claude under load: 5-10 s) must not get its dialog back half built
+            if (n >= 125 && (n >= 375 || IsWindowVisible(h))) { if (Faded.Contains(h)) Unfade(h); Miss(h, "not a file dialog (or never finished building) after " + (n * 40 / 1000) + " s"); } else Poll(h, n + 1);
           }
           catch { Unfade(h); }   // whatever goes wrong, the dialog must never stay invisible
         });
@@ -297,10 +349,13 @@ public static partial class DialogSwitch
         MakeSeeThrough(h); Faded.Add(h);
     }
     private static bool HasView(IntPtr h) { bool v = false; EnumChildWindows(h, (c, _) => { if (ClassOf(c) is "DUIViewWndClassName" or "SHELLDLL_DefView") v = true; return !v; }, IntPtr.Zero); return v; }
-    private static void Note(IntPtr h, string what) => Miss(h, what);
+    /// Good news (taken over, where it started) is only written when a file called takeover.verbose sits next to takeover.log: the log is for misses.
+    private static void Note(IntPtr h, string what) { if (File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskDrawer", "takeover.verbose"))) Miss(h, what); }
 
     /// takeover.log (next to settings.json): every dialog that looked like one but was left alone, with what it contained, so a miss can be understood instead of guessed.
-    private static void Miss(IntPtr h, string why)
+    private static readonly object MissLock = new();
+    private static void Miss(IntPtr h, string why) => System.Threading.Tasks.Task.Run(() => MissNow(h, why));   // reads another app's window (up to a second if it hangs): never on the picker's thread
+    private static void MissNow(IntPtr h, string why)
     {
         try
         {
@@ -308,8 +363,11 @@ public static partial class DialogSwitch
             var kids = new List<string>(); EnumChildWindows(h, (c, _) => { var k = ClassOf(c) + "#" + GetDlgCtrlID(c); if (!kids.Contains(k) && kids.Count < 40) kids.Add(k); return true; }, IntPtr.Zero);
             GetWindowRect(h, out var r);
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskDrawer", "takeover.log");
-            if (File.Exists(path) && new FileInfo(path).Length > 200_000) File.Delete(path);
+            lock (MissLock)
+            {
+            if (File.Exists(path) && new FileInfo(path).Length > 200_000) { var keep = File.ReadAllLines(path); File.WriteAllLines(path, keep.Skip(keep.Length / 2)); }   // the newer half stays
             File.AppendAllText(path, $"{DateTime.Now:MM-dd HH:mm:ss} {proc} {r.Right - r.Left}x{r.Bottom - r.Top} \"{TextOf(h)}\": {why}; nameBox={(FindNameBox(h) != IntPtr.Zero)}; children: {string.Join(" ", kids)}{Environment.NewLine}");
+            }
         }
         catch { }
     }
@@ -321,7 +379,7 @@ public static partial class DialogSwitch
     }
 
     /// The original dialog back on screen (something to answer, or the picker failed).
-    private static void Reveal(IntPtr h) { Unfade(h); ShowWindow(h, 5); }
+    private static void Reveal(IntPtr h) { Miss(h, "dialog shown again by " + new System.Diagnostics.StackFrame(1).GetMethod()?.Name); Unfade(h); ShowWindow(h, 5); }
 
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
@@ -329,6 +387,9 @@ public static partial class DialogSwitch
     internal static bool PickerOpen => _picker != null;
     internal static void TestAnswer(string path) => _picker?.TestAnswer(path);
     internal static void TestCancel() => _picker?.Close();
+#if WORDTEST
+    internal static MainWindow? Picker => _picker;
+#endif
 
     /// The app that asked for the dialog comes to the front again, restored if it ended up minimised.
     private static void BringBack(IntPtr owner)
