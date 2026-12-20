@@ -256,10 +256,10 @@ bool Bar::Init() {
     lang = MkLabel(langBtn, L"", FText(12)); lang->va = Al::Center;
     statusBtn = BarBtn(right); statusBtn->pad = Thick(10, 0, 10, 0); statusBtn->margin = Thick(0, 0, 2, 0); statusBtn->gap = 12;
     statusBtn->onClick = [this] { TogglePanel(Panel::Quick, this); };
-    gNet = MkGlyph(statusBtn, 0xE774, 16); gNet->va = Al::Center; gVol = MkGlyph(statusBtn, 0xE995, 16); gVol->va = Al::Center;
+    gNet = MkGlyph(statusBtn, 0xE774, 16); gNet->va = Al::Center; gBt = MkGlyph(statusBtn, 0xE702, 16); gBt->va = Al::Center; gBt->visible = false; gVol = MkGlyph(statusBtn, 0xE995, 16); gVol->va = Al::Center;
     {
         auto* bt = MkBox(statusBtn, Lay::H); bt->va = Al::Center; bt->gap = 4;
-        for (View* v : {(View*)gNet, (View*)gVol, bt}) { v->hit = true; v->onClick = statusBtn->onClick; }   // each icon is its own hover target (its own tooltip) and still opens Quick Settings
+        for (View* v : {(View*)gNet, (View*)gBt, (View*)gVol, bt}) { v->hit = true; v->onClick = statusBtn->onClick; }   // each icon is its own hover target (its own tooltip) and still opens Quick Settings
         auto* st = MkBox(bt, Lay::Overlay); st->fw = 20; st->fh = 20; st->va = Al::Center;
         gBattFill = MkGlyph(st, 0xEBA0, 16); gBattOutline = MkGlyph(st, 0xEBA0, 16);
         battPct = MkLabel(bt, L"", FText(12)); battPct->va = Al::Center; bt->tip = L"";
@@ -300,6 +300,15 @@ void Bar::UpdateStatus() {
     if (n.airplane) gn = 0xE709;
     else switch (n.kind) { case NetState::WiFi: gn = n.bars <= 1 ? 0xE872 : n.bars == 2 ? 0xE873 : n.bars == 3 ? 0xE874 : 0xE701; break; case NetState::Ether: gn = 0xE839; break; case NetState::Other: gn = 0xE774; break; default: gn = 0xF384; }
     gNet->Set(gn);
+    {   // Bluetooth: Windows' own tray icon is hidden (the bar has its own), so this is it: shown while the radio is on, bright while something is connected
+        std::vector<ws> on; for (auto& d : BtCached()) if (d.connected) on.push_back(d.name);
+        bool show = n.btPresent && n.btOn && !n.airplane; gBt->visible = show;
+        if (show) {
+            gBt->col = on.empty() ? Col(K::White, 0x80) : Col(K::White);
+            ws t = L"Bluetooth\n"; if (on.empty()) t += L"On \u00B7 nothing connected"; else for (size_t i = 0; i < on.size(); i++) t += (i ? L"\n" : L"") + on[i];
+            gBt->tip = t;
+        }
+    }
     VolState v = Volume(); gVol->Set(v.muted || v.vol < 0.001f ? 0xE74F : v.vol < 0.34f ? 0xE993 : v.vol < 0.67f ? 0xE994 : 0xE995);
     BattState b = Battery(); View* bt = battPct->parent;
     bt->Show(b.present);

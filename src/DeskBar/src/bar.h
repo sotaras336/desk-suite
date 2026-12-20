@@ -27,7 +27,7 @@ struct TaskBtn : View {
 struct Bar : Wnd {
     HMONITOR hmon = nullptr; int idx = 0; RECT mon{}; bool hiddenFs = false, isMain = false; uint64_t created = 0;   // isMain: the bar on the primary screen
     View *left = nullptr, *right = nullptr, *startBtn = nullptr, *trayBox = nullptr, *overflowBtn = nullptr, *mediaBox = nullptr, *kbBtn = nullptr;
-    Label *clockT = nullptr, *clockD = nullptr, *lang = nullptr, *battPct = nullptr; Glyph *gNet = nullptr, *gVol = nullptr, *gBattFill = nullptr, *gBattOutline = nullptr;
+    Label *clockT = nullptr, *clockD = nullptr, *lang = nullptr, *battPct = nullptr; Glyph *gNet = nullptr, *gBt = nullptr, *gVol = nullptr, *gBattFill = nullptr, *gBattOutline = nullptr;
     View* statusBtn = nullptr, *clockBtn = nullptr, *langBtn = nullptr, *dmBtn = nullptr;
     Label *mTitle = nullptr, *mArtist = nullptr; Pic* mArt = nullptr; Glyph* mPlay = nullptr, *mNext = nullptr, *mPrev = nullptr;
     std::vector<TaskBtn*> btns; float swipeX = 0, swipeY = 0; bool swipeTouch = false;
