@@ -58,7 +58,7 @@ public partial class MainWindow
             if (Eject.Can(path)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(path)));
             m.Items.Add(MI("Properties", "", () => ShellOps.Properties(path, Hwnd)));
             m.Items.Add(new Separator());
-            m.Items.Add(MoreMenu(new List<string> { path }));
+            m.Items.Add(MoreMenu(new List<string> { path }, true));
         }
         m.Items.Add(new Separator()); AddSidebarItems(m.Items, null);
         m.IsOpen = true; e.Handled = true;

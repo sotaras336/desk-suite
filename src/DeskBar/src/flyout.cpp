@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "flyout.h"
+#include "bar.h"
 
 Brush PanelBrush(bool right) {
     float g = ThemeGrad() > 0 && CurrentTheme().kind == 0 ? ThemeGrad() : 0;
@@ -29,18 +30,25 @@ RECT FlyoutRectOn(const RECT& w, const RECT& monitor, float sc, float widthDip, 
     x = std::clamp(x, (int)monitor.left, std::max((int)monitor.left, (int)monitor.right - cw));
     return {x, y, x + cw, y + ch};
 }
+// While Windows' work area is wrong (the first seconds after DeskBar starts, before Explorer let the bar reserve its strip) the panel must still stay above the bar.
+static RECT PanelWorkArea(HMONITOR mon, float sc) {
+    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi); RECT w = mi.rcWork;
+    if (!g_dev) if (Bar* b = BarOnMonitor(mon); b && b->hmon == mon && !b->hiddenFs) w.bottom = std::min(w.bottom, BarWorkAreaOn(mi.rcMonitor, sc).bottom);
+    return w;
+}
 void Flyout::Place(bool animate) {
     MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi); UINT dx = 96, dy = 96; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy);
     // move onto the target monitor first so the window takes that monitor's DPI before we measure
     SetWindowPos(hwnd, nullptr, mi.rcWork.left + 20, mi.rcWork.top + 20, 100, 100, SWP_NOACTIVATE | SWP_NOZORDER); UpdateScale();
-    float maxH = 0; FlyoutRectOn(mi.rcWork, mi.rcMonitor, scale, widthDip, 0, anchorRight, &maxH);
-    RECT f = FlyoutRectOn(mi.rcWork, mi.rcMonitor, scale, widthDip, fixedH > 0 ? fixedH : ContentHeight(maxH), anchorRight);
+    RECT pw = PanelWorkArea(mon, scale);
+    float maxH = 0; FlyoutRectOn(pw, mi.rcMonitor, scale, widthDip, 0, anchorRight, &maxH);
+    RECT f = FlyoutRectOn(pw, mi.rcMonitor, scale, widthDip, fixedH > 0 ? fixedH : ContentHeight(maxH), anchorRight);
     curX = f.left; curY = f.top; curW = f.right - f.left; curH = f.bottom - f.top;
     SetWindowPos(hwnd, nullptr, curX, curY, curW, curH, SWP_NOACTIVATE | SWP_NOZORDER); needLayout = true;
 }
 void Flyout::Refit() {
     if (!hwnd || !IsWindowVisible(hwnd)) return;
-    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi); float sc = scale, gap = 12 * sc; RECT w = mi.rcWork;
+    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi); float sc = scale, gap = 12 * sc; RECT w = PanelWorkArea(mon, sc);
     float maxH = (w.bottom - w.top - 2 * gap) / sc, h = std::min(fixedH > 0 ? fixedH : ContentHeight(maxH), maxH);
     curH = (int)ceilf(h * sc); curY = (int)(w.bottom - gap - curH);
     SetWindowPos(hwnd, nullptr, curX, curY, curW, curH, SWP_NOACTIVATE | SWP_NOZORDER); needLayout = true; Invalidate();

@@ -183,7 +183,7 @@ public partial class MainWindow
                 if (Eject.Can(root)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(root)));
                 m.Items.Add(new Separator());
                 m.Items.Add(MI("Properties", "", () => ShellOps.Properties(root, Hwnd)));
-                _menuScreen = PointToScreen(e.GetPosition(this)); m.Items.Add(MoreMenu(new List<string> { root }));
+                _menuScreen = PointToScreen(e.GetPosition(this)); m.Items.Add(MoreMenu(new List<string> { root }, true));
                 m.IsOpen = true; e.Handled = true;
             };
             wrap.Children.Add(tile);

@@ -27,7 +27,8 @@ public static class Pinned
                 {
                     dynamic it = items.Item(i);
                     if (!(bool)it.IsFolder) continue;
-                    string path = it.Path; if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) continue;
+                    string path = it.Path; if (string.IsNullOrEmpty(path)) continue;
+                    var there = Task.Run(() => Directory.Exists(path)); if (there.Wait(1500) && !there.Result) continue;   // a disk that does not answer keeps its pin, and Home does not wait 20 s for it
                     if (it.ExtendedProperty("System.Home.IsPinned") is true) list.Add(((string)it.Name, path));   // Verbs() would also work but takes ~8 s
                 }
                 break;

@@ -3,6 +3,7 @@
 #include "bar.h"
 #include "flyout.h"
 #include "quick.h"
+#include <sstream>
 
 // DeskMode's core, inside DeskBar (one process less): every screen's refresh rate, the power mode, and the two presets. The same calls DeskMode used and proved
 // safe on this PC (ChangeDisplaySettingsEx, queued with CDS_NORESET and applied in one commit, then checked and retried; the built-in screen switches seamlessly via
@@ -98,33 +99,36 @@ static std::recursive_mutex g_dmMu;   // Go max, Go easy, the dock switch and a 
 bool SetScreenRates(const std::vector<std::pair<ws, int>>& want) {
     std::lock_guard<std::recursive_mutex> lk(g_dmMu);
     for (int attempt = 0; attempt < 4; attempt++) {
-        int queued = 0;
+        int queued = 0, refused = 0;   // refused: Windows said no to a change (it used to count as "nothing to do" and was reported as done)
         for (auto& [dev, hz] : want) {
             DEVMODEW dm{}; dm.dmSize = sizeof dm; if (!EnumDisplaySettingsW(dev.c_str(), ENUM_CURRENT_SETTINGS, &dm) || (int)dm.dmDisplayFrequency == hz) continue;
             if (IsInternalTarget(dev) && SetVirtualRate(dev, hz)) continue;
             dm.dmDisplayFrequency = hz; dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-            if (ChangeDisplaySettingsExW(dev.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr) == DISP_CHANGE_SUCCESSFUL) queued++;
+            LONG q = ChangeDisplaySettingsExW(dev.c_str(), &dm, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr);
+            if (q == DISP_CHANGE_SUCCESSFUL) queued++; else { refused++; Log(L"display: Windows refused %d Hz on %s, result %ld (try %d)", hz, dev.c_str(), q, attempt + 1); }
         }
-        if (!queued) return true;   // everything is where it should be
+        if (!queued && !refused) return true;   // everything is where it should be
+        if (!queued) { Sleep(600); continue; }   // every change refused: look again, Windows may be reshuffling the screens
         LONG r = ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr); Log(L"display: %d rate change(s) committed, result %ld (try %d)", queued, r, attempt + 1);
         Sleep(600);
     }
-    for (auto& [dev, hz] : want) { DEVMODEW dm{}; dm.dmSize = sizeof dm; if (EnumDisplaySettingsW(dev.c_str(), ENUM_CURRENT_SETTINGS, &dm) && (int)dm.dmDisplayFrequency != hz) return false; }
+    for (auto& [dev, hz] : want) { DEVMODEW dm{}; dm.dmSize = sizeof dm; if (EnumDisplaySettingsW(dev.c_str(), ENUM_CURRENT_SETTINGS, &dm) && (int)dm.dmDisplayFrequency != hz) { Log(L"display: %s stayed at %d Hz, wanted %d: giving up", dev.c_str(), (int)dm.dmDisplayFrequency, hz); return false; } }
     return true;
 }
 
 int PowerModeNow() {   // 0 recommended, 1 better, 2 best performance; -1 unknown
-    static auto get = (PowerGetFn)GetProcAddress(LoadLibraryW(L"powrprof.dll"), OnAc() ? "PowerGetUserConfiguredACPowerMode" : "PowerGetUserConfiguredDCPowerMode");
-    auto fn = (PowerGetFn)GetProcAddress(GetModuleHandleW(L"powrprof.dll"), OnAc() ? "PowerGetUserConfiguredACPowerMode" : "PowerGetUserConfiguredDCPowerMode"); (void)get;
+    auto fn = (PowerGetFn)GetProcAddress(LoadLibraryW(L"powrprof.dll"), OnAc() ? "PowerGetUserConfiguredACPowerMode" : "PowerGetUserConfiguredDCPowerMode");
     GUID g{}; if (!fn || fn(&g) != 0) return -1;
     for (int i = 0; i < 3; i++) if (IsEqualGUID(g, kModes[i])) return i;
     return -1;
 }
-void SetPowerModeNow(int mode) {
-    if (mode < 0 || mode > 2) return; LoadLibraryW(L"powrprof.dll");
-    auto fn = (PowerSetFn)GetProcAddress(GetModuleHandleW(L"powrprof.dll"), OnAc() ? "PowerSetUserConfiguredACPowerMode" : "PowerSetUserConfiguredDCPowerMode");
+// Windows keeps one mode for the charger and one for the battery: `ac` says which is written, whatever the power is right now.
+static void SetPowerModeFor(bool ac, int mode) {
+    if (mode < 0 || mode > 2) return;
+    auto fn = (PowerSetFn)GetProcAddress(LoadLibraryW(L"powrprof.dll"), ac ? "PowerSetUserConfiguredACPowerMode" : "PowerSetUserConfiguredDCPowerMode");
     if (fn) fn(&kModes[mode]);
 }
+void SetPowerModeNow(int mode) { SetPowerModeFor(OnAc(), mode); }
 
 // Go max: every screen at its highest rate, Best performance, Energy saver off. Go easy: 60 Hz (or the nearest below), Recommended, Energy saver on.
 // The rate a preset wants for a screen: 0 = its highest; otherwise that rate, or the nearest one below it (or its lowest).
@@ -152,25 +156,57 @@ bool DeskModeAppRunning() {
 }
 
 // By itself (DeskMode's main job): a monitor and the charger connected -> Go max; one of them gone -> back to how the screens and power mode were before.
-namespace { bool g_docked = false, g_haveSnap = false; std::vector<std::pair<ws, int>> g_snapRates; int g_snapMode = -1; uint64_t g_lastCheck = 0; int g_steady = 0; }
+// "How it was" is kept in a file too: DeskBar restarting while docked used to take the Go max state as the one to go back to.
+std::string DockSnapText(const DockSnap& s) {
+    std::string out = std::to_string(s.mode) + " " + std::to_string(s.saver) + "\n";
+    for (auto& [dev, hz] : s.rates) out += std::to_string(hz) + " " + Narrow(dev) + "\n";
+    return out;
+}
+bool DockSnapParse(const std::string& text, DockSnap& s) {
+    std::istringstream in(text); s = {}; if (!(in >> s.mode >> s.saver)) return false;
+    int hz; std::string dev; while (in >> hz >> dev) s.rates.push_back({Widen(dev), hz});
+    return !s.rates.empty();
+}
+// A full-screen game, not a full-screen video: a browser's full-screen YouTube is not a reason to leave the screens alone.
+static bool GameFullscreenUp() {
+    for (auto& m : Monitors()) {
+        ws who; if (!IsFullscreenOn(m.bounds, &who)) continue;
+        bool browser = false; for (const wchar_t* b : {L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe", L"arc.exe"}) if (who.size() >= wcslen(b) && who.compare(who.size() - wcslen(b), wcslen(b), b) == 0) browser = true;
+        if (!browser) return true;
+    }
+    return false;
+}
+namespace { bool g_docked = false, g_haveSnap = false, g_loaded = false; DockSnap g_snap; uint64_t g_lastCheck = 0; int g_steady = 0; }
 void DeskModeTick() {
     uint64_t now = Now(); if (now - g_lastCheck < 2000) return; g_lastCheck = now;
     if (!S.dmAutoMax && !S.dmRestore) return;
     auto scr = ScreenModes(); bool ext = std::any_of(scr.begin(), scr.end(), [](const ScreenMode& m) { return !m.internal; }), docked = ext && OnAc();
+    if (!g_loaded) {   // started with a saved "how it was": if already undocked, that is a change still to be undone
+        g_loaded = true; std::string text; g_haveSnap = ReadAll(DataPath(L"dock-before.txt"), text) && DockSnapParse(text, g_snap); g_docked = g_haveSnap && !docked;
+    }
     if (docked == g_docked) { g_steady = 0; return; }
     // Only once the new state has held for ~10 s: a game switching screen modes makes the LG drop out for a moment (log 2026-12-05 20:46, Fortnite), and acting
     // on that blip ("back to how it was", then Go max when it returned) changed both screens' modes in the middle of the game.
     if (++g_steady < 5) return;
     g_steady = 0;
     if (DeskModeAppRunning()) { g_docked = docked; return; }
-    if (S.dmGameLock) for (auto& m : Monitors()) if (IsFullscreenOn(m.bounds)) return;   // a full-screen game: leave the screens alone, look again later
+    if (S.dmGameLock && GameFullscreenUp()) return;   // a full-screen game: leave the screens alone, look again later
     g_docked = docked;
     if (docked && S.dmAutoMax) {
-        g_snapRates.clear(); for (auto& s : scr) g_snapRates.push_back({s.device, s.hz}); g_snapMode = PowerModeNow(); g_haveSnap = true;
+        if (!g_haveSnap) {   // never over a saved one: what is on screen then is already Go max
+            g_snap = {{}, PowerModeNow(), EnergySaverLast()}; for (auto& s : scr) g_snap.rates.push_back({s.device, s.hz});
+            g_haveSnap = true; WriteAtomic(DataPath(L"dock-before.txt"), DockSnapText(g_snap));
+        }
         std::thread([] { DeskModeGo(true); }).detach();
-    } else if (!docked && S.dmRestore && g_haveSnap) {
-        auto rates = g_snapRates; int mode = g_snapMode; g_haveSnap = false;
-        std::thread([rates, mode] { std::lock_guard<std::recursive_mutex> lk(g_dmMu); if (mode >= 0) SetPowerModeNow(mode); SetScreenRates(rates); Log(L"deskmode: back to how it was"); }).detach();
+    } else if (!docked && g_haveSnap) {
+        g_haveSnap = false; DeleteFileW(DataPath(L"dock-before.txt").c_str());
+        if (S.dmRestore) std::thread([snap = g_snap] {
+            std::lock_guard<std::recursive_mutex> lk(g_dmMu);
+            SetPowerModeFor(true, snap.mode);   // docked is always on the charger, so only its mode was changed; the battery's is left alone
+            SetScreenRates(snap.rates);
+            if (snap.saver == 1) EnergySaverSet(true);   // Go max only ever turns it off; one Windows turned on by itself stays
+            Log(L"deskmode: back to how it was (charger mode %d, Energy saver was %d, now %d)", snap.mode, snap.saver, EnergySaverIsOn());
+        }).detach();
     }
 }
 
@@ -186,7 +222,10 @@ void DeskModeFirst() {
 // (no blink when alt-tabbing). Pressed again, the window gets its frame and place back.
 namespace { std::map<HWND, std::pair<LONG_PTR, RECT>> g_framed; }
 void ToggleBorderless(HWND h) {
+    for (auto it = g_framed.begin(); it != g_framed.end();) it = IsWindow(it->first) ? std::next(it) : g_framed.erase(it);   // windows that closed
     if (!h || !IsWindow(h)) return; DWORD pid = 0; GetWindowThreadProcessId(h, &pid); if (pid == GetCurrentProcessId() || IsHungAppWindow(h)) return;
+    { ws cls = ClassOf(h); if (cls == L"Progman" || cls == L"WorkerW" || cls == L"Shell_TrayWnd" || cls == L"Shell_SecondaryTrayWnd" || cls == L"Windows.UI.Core.CoreWindow" || cls == L"ApplicationFrameWindow" && !(GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION)) return; }   // the desktop and the taskbars have no frame to take
+    if (!g_framed.count(h) && !(GetWindowLongPtrW(h, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME))) return;   // nothing to strip (already frameless): leave it exactly as it is
     if (auto it = g_framed.find(h); it != g_framed.end()) {
         SetWindowLongPtrW(h, GWL_STYLE, it->second.first); RECT r = it->second.second;
         SetWindowPos(h, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_FRAMECHANGED); g_framed.erase(it); return;

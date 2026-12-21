@@ -40,7 +40,7 @@ bool HandleNotify(const BYTE* p, DWORD size) {
         std::shared_ptr<TrayIcon> ic = isNew ? std::make_shared<TrayIcon>() : *it;
         if (isNew) { ic->hwnd = hwnd; ic->id = id; ic->guid = guid; DWORD pid = 0; GetWindowThreadProcessId(hwnd, &pid); ic->exe = ExePathOfPid(pid); }
         if (flags & NIF_MESSAGE) ic->callback = U(N + 16);
-        if (flags & NIF_ICON) { HICON h = IconOf(U(N + 20)); if (h != ic->hicon || isNew) { ic->hicon = h; ic->img = ImgFromHIcon(h, 32); } }
+        if (flags & NIF_ICON) { HICON h = IconOf(U(N + 20)); ic->hicon = h; ic->img = ImgFromHIcon(h, 32); }   // always redrawn: an app can reuse the same handle for a new picture (one handle number is no proof of the same picture)
         if ((flags & NIF_TIP) && N + 24 + 256 <= (int)size) { ic->tip.assign((const wchar_t*)(p + N + 24), wcsnlen((const wchar_t*)(p + N + 24), 128)); }
         if (flags & NIF_STATE) { DWORD st = U(N + 280), mask = U(N + 284); if (mask & NIS_HIDDEN) ic->hidden = (st & NIS_HIDDEN) != 0; }
         if (ic->tip.size() > 127) ic->tip.resize(127);
@@ -183,10 +183,24 @@ void TrayAnnounce() { if (!g_wnd) return; SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0
 void TrayPlace(const RECT& r) { if (!g_wnd) return; RECT c; if (GetWindowRect(g_wnd, &c) && EqualRect(&c, &r) && (GetWindowLongPtrW(g_wnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) return; SetWindowPos(g_wnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE); }
 bool OverflowFill(bool show);
 void TrayRefresh() {
+    // An icon that only changes its picture or tip (Task Manager's CPU, a sync tool) must not rebuild the bar's cells: a press on a cell that is deleted under the pointer
+    // never completes (the click is lost), and the same icons rebuilt many times a second is wasted work. Same icons: update in place. Different: rebuild, but not under a press.
+    static std::map<Bar*, std::pair<std::vector<ws>, std::vector<bool>>> barKeys;
     for (auto* bar : AllBars()) {
-        bar->trayBox->Clear(); bool any = false;
-        for (auto& ic : g_icons) { if (ic->hidden) continue; if (IsPromoted(*ic)) TrayCell(bar->trayBox, ic, 32); else any = true; }
-        bar->overflowBtn->Show(any); bar->Relayout();
+        std::vector<std::shared_ptr<TrayIcon>> mine; bool any = false;
+        for (auto& ic : g_icons) { if (ic->hidden) continue; if (IsPromoted(*ic)) mine.push_back(ic); else any = true; }
+        std::vector<ws> keys; std::vector<bool> has; for (auto& ic : mine) { keys.push_back(ic->Key()); has.push_back((bool)ic->img); }
+        auto& prev = barKeys[bar];
+        if (prev.first == keys && prev.second == has && bar->trayBox->kids.size() == mine.size()) {
+            bool ok = true; for (size_t i = 0; i < mine.size(); i++) if (bar->trayBox->kids[i]->kids.empty()) ok = false;
+            if (ok) {
+                for (size_t i = 0; i < mine.size(); i++) { View* c = bar->trayBox->kids[i]; if (mine[i]->img) static_cast<Pic*>(c->kids[0])->img = mine[i]->img; if (!EqI(FileNameOf(mine[i]->exe), L"DeskMode.exe")) c->tip = mine[i]->tip; }
+                bar->overflowBtn->Show(any); bar->Invalidate(); continue;
+            }
+        }
+        if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) { static bool again = false; if (!again) { again = true; UiOnce(300, [] { again = false; TrayRefresh(); }); } continue; }   // not under a press: the cell being pressed would be deleted
+        bar->trayBox->Clear(); for (auto& ic : mine) TrayCell(bar->trayBox, ic, 32);
+        bar->overflowBtn->Show(any); bar->Relayout(); prev = {keys, has};
         bar->overflowBtn->onClick = [bar] { TrayToggleOverflow(bar); };
     }
     // The overflow popup, if it is open, follows too (it used to keep the icons it opened with: one that had gone stayed clickable, a new one did not appear).

@@ -65,7 +65,7 @@ public static partial class DialogSwitch
             string start = used && own ? here : remembered.Length > 0 ? remembered : own ? here : fallback;
             GetWindowRect(dlg, out var r);
             var sw0 = System.Diagnostics.Stopwatch.StartNew();
-            p = MainWindow.ForPick(start, d.Name, d.Button, d.Types, d.TypeIndex, d.Title, r.Left, r.Top, r.Right, r.Bottom, IsFolderPick(dlg));
+            p = MainWindow.ForPick(start, d.Name, d.Button, d.Types, d.TypeIndex, d.Title, r.Left, r.Top, r.Right, r.Bottom, IsFolderPick(dlg), IsSavePick(dlg));
             _picker = p; p.PickFor(AppNameOf(dlg));
             p.OnAnswer = pw => Answer(dlg, pw);
             long built = sw0.ElapsedMilliseconds;
@@ -202,6 +202,10 @@ public static partial class DialogSwitch
     /// A dialog that asks for a FOLDER (Select Folder, an app's "upload folder"): its name box has the control id 1152, an Open dialog's 1148 and a Save dialog's 1001. Its button can say anything,
     /// so the label is no help ("Upload" in Chrome-based apps).
     internal static bool IsFolderPick(IntPtr dlg) { bool f = false; EnumChildWindows(dlg, (c, _) => { if (GetDlgCtrlID(c) == 1152 && ClassOf(c) == "Edit") f = true; return !f; }, IntPtr.Zero); return f; }
+
+    /// A SAVE dialog, by structure: its name box has the control id 1001 (FindNameBox never gives the address bar's). The button's word depends on the language and the app ("Export").
+    /// The old-style dialog uses 1148 for both, so there the button's word is all there is (see PickUse).
+    internal static bool IsSavePick(IntPtr dlg) => GetDlgCtrlID(FindNameBox(dlg)) == 1001;
 
     /// What the dialog looks like from outside: the folder it is in, the file name it holds, the label of its default button, its file-type list (and which one is chosen), its title.
     public static (string Folder, string Name, string Button, string[] Patterns, string Title, string[] Types, int TypeIndex) Describe(IntPtr dlg)
@@ -387,6 +391,7 @@ public static partial class DialogSwitch
     internal static bool PickerOpen => _picker != null;
     internal static void TestAnswer(string path) => _picker?.TestAnswer(path);
     internal static void TestCancel() => _picker?.Close();
+    internal static void TestType(string name) => _picker?.TestType(name);
 #if WORDTEST
     internal static MainWindow? Picker => _picker;
 #endif

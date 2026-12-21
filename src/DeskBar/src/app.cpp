@@ -77,7 +77,8 @@ static void AppTick() {
         DeleteFileW(req.c_str()); int i = 0; for (auto* b : AllBars()) b->Snapshot(DataPath(Fmt(L"live_bar%d.png", i++).c_str()));
         if (Panel p = OpenPanel(); p != Panel::None) Panel_(p)->Snapshot(DataPath(L"live_panel.png")); } }
     if (!g_dev && n % 4 == 2) ExplorerRestartCheck();   // once a second
-    if (!g_dev) { WinMoveTick(n); StartSafetyNet(); if (n % 12 == 0) BarsWorkAreaUpkeep(); if (n % 8 == 0) DeskModeTick(); }
+    // the work area: every 3 s, every second in the first minute, when the strip is lost and every second counts
+    if (!g_dev) { WinMoveTick(n); StartSafetyNet(); if (n % 12 == 0 || (n < 240 && n % 4 == 0)) BarsWorkAreaUpkeep(); if (n % 8 == 0) DeskModeTick(); }
 }
 
 static bool g_openSettings = false; static ws g_perf; void StartPerf(const ws& file); void SettingsSnapshot(const ws& file); void SettingsShowPage(const ws& name);

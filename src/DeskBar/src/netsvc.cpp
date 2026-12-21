@@ -128,8 +128,15 @@ void BtRefreshList() {
                 bool conn = false; auto v = info.Properties().TryLookup(L"System.Devices.Aep.IsConnected");
                 if (v) { auto b = v.try_as<winrt::Windows::Foundation::IReference<bool>>(); if (b) conn = b.Value(); }
                 // earbuds pair twice (classic + LE audio) under one name: one entry, connected if either is
-                auto it = std::find_if(list.begin(), list.end(), [&](const BtDev& d) { return d.name == name; });
-                if (it == list.end()) list.push_back({name, info.Id().c_str(), conn}); else if (conn && !it->connected) { it->connected = true; it->id = info.Id().c_str(); }
+                // Two same-named devices (two controllers) are two devices: only a classic half and an LE half of one name are one. A half already used by another entry is skipped.
+                ws iid = info.Id().c_str(); bool le = iid.rfind(L"BluetoothLE", 0) == 0, isNew = true;
+                for (auto& d : list) {
+                    if (d.name != name) continue; bool hasClassic = false, hasLE = false;
+                    for (auto& x : d.ids) (x.rfind(L"BluetoothLE", 0) == 0 ? hasLE : hasClassic) = true;
+                    if (le ? hasLE : hasClassic) continue;   // that kind is taken: this is a second device of the same name
+                    d.ids.push_back(iid); if (conn && !d.connected) { d.connected = true; d.id = iid; } isNew = false; break;
+                }
+                if (isNew) { BtDev nd{name, iid, conn}; nd.ids.push_back(iid); list.push_back(nd); }
             }
         }
     } catch (hresult_error const& e) { Log(L"bt devices: %s", e.message().c_str()); }
@@ -340,16 +347,17 @@ void BtDevices(std::function<void(std::vector<BtDev>)> cb) { Post([cb] { BtRefre
 
 // Bluetooth devices nearby that are NOT paired yet: Windows' own discovery (classic and LE) for about ten seconds. The watchers keep their state in a
 // shared block: an event that arrives just after Stop must not touch a finished call's locals.
-// Forgets a paired device (both halves, for earbuds that pair twice under one name). ok = Windows unpaired at least one.
-void BtForget(const ws& name, std::function<void(bool)> cb) {
-    std::thread([name, cb] {
+// Forgets one paired device (both halves, for earbuds that pair twice under one name; only its own entries, so a second device of the same name stays). ok = Windows unpaired at least one.
+void BtForget(const BtDev& dev, std::function<void(bool)> cb) {
+    std::thread([dev, cb] {
         winrt::init_apartment(); bool ok = false;
         try {
             using namespace winrt::Windows::Devices::Enumeration;
             for (auto& sel : {winrt::Windows::Devices::Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState(true), winrt::Windows::Devices::Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)})
                 for (auto info : DeviceInformation::FindAllAsync(sel, nullptr, DeviceInformationKind::AssociationEndpoint).get()) {
-                    if (ws(info.Name().c_str()) != name) continue; auto p = info.Pairing(); if (!p) continue;
-                    auto s = p.UnpairAsync().get().Status(); Log(L"bt forget %s: status %d", name.c_str(), (int)s); if (s == DeviceUnpairingResultStatus::Unpaired || s == DeviceUnpairingResultStatus::AlreadyUnpaired) ok = true;
+                    ws iid = info.Id().c_str(); bool mine = dev.ids.empty() ? ws(info.Name().c_str()) == dev.name : std::find(dev.ids.begin(), dev.ids.end(), iid) != dev.ids.end();
+                    if (!mine) continue; auto p = info.Pairing(); if (!p) continue;
+                    auto s = p.UnpairAsync().get().Status(); Log(L"bt forget %s (%s): status %d", dev.name.c_str(), iid.c_str(), (int)s); if (s == DeviceUnpairingResultStatus::Unpaired || s == DeviceUnpairingResultStatus::AlreadyUnpaired) ok = true;
                 }
         } catch (hresult_error const& e) { Log(L"bt forget: %s", e.message().c_str()); }
         UiPost([cb, ok] { cb(ok); });

@@ -141,6 +141,11 @@ static ws TryCalc(const ws& q0) {
     ws s; for (wchar_t c : q0) { if (c == L' ') continue; s += c == 0xD7 ? L'*' : c == 0xF7 ? L'/' : c == L',' ? L'.' : c; }
     if (!s.empty() && s[0] == L'=') s = s.substr(1);
     if (s.size() < 2 || std::none_of(s.begin(), s.end(), iswdigit)) return {};
+    {   // a date (2026-12-21, 21/12/2026, 21.12.2026) is a date, not a subtraction
+        wchar_t sep = 0; int parts[3] = {0, 0, 0}, len[3] = {0, 0, 0}, n = 0; bool ok = true;
+        for (wchar_t c : s) { if (iswdigit(c)) { if (n >= 3 || ++len[n] > 4) { ok = false; break; } parts[n] = parts[n] * 10 + (c - L'0'); } else if (wcschr(L"-/.", c) && (!sep || sep == c) && len[n] && n < 2) { sep = c; n++; } else { ok = false; break; } }
+        if (ok && n == 2 && len[2] && (len[0] == 4 || len[2] == 4)) { int y = len[0] == 4 ? parts[0] : parts[2], a = len[0] == 4 ? parts[1] : parts[0], b = len[0] == 4 ? parts[2] : parts[1]; if (y >= 1000 && ((a >= 1 && a <= 12 && b >= 1 && b <= 31) || (b >= 1 && b <= 12 && a >= 1 && a <= 31))) return {}; }
+    }
     if (std::none_of(s.begin(), s.end(), [](wchar_t c) { return wcschr(L"+-*/^%(", c) != nullptr; }) && s.find(L"sqrt") == ws::npos && s.find(L"pi") == ws::npos) return {};
     for (wchar_t c : s) if (!(iswalnum(c) || wcschr(L"+-*/^%().", c))) return {};
     Calc c{s}; double v = c.Expr(); if (c.bad || c.p != s.size() || std::isnan(v) || std::isinf(v)) return {};

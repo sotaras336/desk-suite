@@ -339,6 +339,14 @@ void ClampForeground() {
     if (LiftSliver(h, r, mi)) return;
     if (!PullBackOverBar(r, mi.rcWork, mi.rcMonitor)) return;
     typedef BOOL(WINAPI * Arr)(HWND); static Arr arranged = (Arr)GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged"); if (arranged && arranged(h)) return;   // snapped by Windows: it fits it to the work area itself
+    // A window that will not stay pulled back (an installer dialog with a fixed size, an app that puts itself back) was pulled 4 times a second for ever:
+    // real log 2026-12-19 16:21-16:23, 387 times on the Razer installer's dialog, the same minutes as the whole-PC lag. At most 3 pulls per window in 30 s,
+    // then it is left alone until it has stayed fine for a while.
+    static std::map<HWND, std::pair<uint64_t, int>> pulls; uint64_t now = Now();
+    if (pulls.size() > 64) std::erase_if(pulls, [](auto& kv) { return !IsWindow(kv.first); });
+    auto& pl = pulls[h]; if (now - pl.first > 30000) pl = {now, 0};
+    if (pl.second >= 3) return;
+    pl.second++;
     Log(L"window overlapped the bar by %d px, pulled back: %s", (int)(r.bottom - mi.rcWork.bottom), ClassOf(h).c_str());
     RECT c = r; c.bottom = mi.rcWork.bottom; SetVisibleRect(h, c);
 }

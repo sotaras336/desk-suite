@@ -40,7 +40,9 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     // shortcut: matches GLFW windows only; add other game window classes here if they blink the same way.
     if (k->vkCode == VK_F11 && k->dwExtraInfo != kTag && S.dmF11Borderless && !Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT)) {
         static bool f11Held = false; wchar_t cls[16] = {};
-        if (!f11Held && GetClassNameW(GetForegroundWindow(), cls, 16) && !wcscmp(cls, L"GLFW30")) {
+        // Only when something owns Ctrl+Alt+F: if the shortcut is free (DeskBar's DeskMode hotkey not registered, old DeskMode not running) the game keeps its F11.
+        auto hotkeyOwned = [] { if (RegisterHotKey(nullptr, 0xD3F0, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F')) { UnregisterHotKey(nullptr, 0xD3F0); return false; } return GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED; };
+        if (!f11Held && GetClassNameW(GetForegroundWindow(), cls, 16) && !wcscmp(cls, L"GLFW30") && hotkeyOwned()) {
             if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { f11Held = true; SendTagged({{VK_CONTROL, false}, {VK_MENU, false}, {'F', false}, {'F', true}, {VK_MENU, true}, {VK_CONTROL, true}}); }
             return 1;
         }
@@ -210,8 +212,16 @@ void MouseThread() {
 }
 void KeyThread() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    g_kb = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, g_inst, 0); if (!g_kb) { Log(L"WinKeyHook: SetWindowsHookEx failed %lu", GetLastError()); return; }
-    MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+    // If the hook cannot be installed (or the message loop ends) this thread used to just exit and the Win key stayed dead until DeskBar was restarted: the supervisor only checks that this
+    // process is alive. Now it keeps trying every 2 s, for ever, and says so in the log (the first failure, then once a minute).
+    for (int fails = 0;; ) {
+        g_kb = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, g_inst, 0);
+        if (!g_kb) { if (fails++ % 30 == 0) Log(L"WinKeyHook: SetWindowsHookEx failed %lu, trying again every 2 s (try %d)", GetLastError(), fails); Sleep(2000); continue; }
+        if (fails) Log(L"WinKeyHook: installed after %d failed tries", fails);
+        fails = 0;
+        MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Log(L"WinKeyHook: message loop ended, installing the hook again"); UnhookWindowsHookEx(g_kb); g_kb = nullptr; Sleep(500);
+    }
 }
 }
 

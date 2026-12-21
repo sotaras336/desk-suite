@@ -43,9 +43,11 @@ void WriteCrashReport(EXCEPTION_POINTERS* e);   // watchdog.cpp: crash.txt
 bool IsFullscreenOn(const RECT& monBounds, ws* who = nullptr, bool barHidden = false);   // who: class, title and exe of the window that covers the screen
 HWND MainTray();                         // Windows' own Shell_TrayWnd (never ours)
 namespace Explorer { void Hide(); void KeepHidden(); void Restore(bool rebuild = true); }   // rebuild: restart Explorer when its taskbar can't draw (see shellx.cpp)
-namespace Dock { void Register(HWND h, const RECT& mon, int hpx); void Reserve(HWND h, const RECT& mon, int hpx); void Remove(HWND h); }
+namespace Dock { bool Register(HWND h, const RECT& mon, int hpx); void Reserve(HWND h, const RECT& mon, int hpx); void Remove(HWND h); }
 void Launch(const ws& target, const ws& args = L"", bool admin = false, const ws& dir = L"");   // async ShellExecute
 struct ScreenMode { ws device, name; bool internal = false; int hz = 0; std::vector<int> rates; };   // displaymode.cpp: DeskMode's core inside DeskBar
+struct DockSnap { std::vector<std::pair<ws, int>> rates; int mode = -1, saver = -1; };   // the screens and power as they were before docking
+std::string DockSnapText(const DockSnap& s); bool DockSnapParse(const std::string& text, DockSnap& s);
 std::vector<ScreenMode> ScreenModes(); bool SetScreenRates(const std::vector<std::pair<ws, int>>& want); int PowerModeNow(); void SetPowerModeNow(int mode);
 void OpenDeskModePanel(Wnd* from); void DeskModeGo(bool max); void DeskModePower(int mode, int want, const wchar_t* who); void DeskModeFirst(); void ToggleBorderless(HWND h); int PickRate(const ScreenMode& s, int want); void DeskModeTick(); void DeskModeHotkeysStart(); bool DeskModeAppRunning();
 ws DeskDrawerExe();   // DeskDrawer's exe when it is the user's folder handler ("Open folders with DeskDrawer" is on), else empty
@@ -99,10 +101,10 @@ ws WlanReasonKind(DWORD reason);                       // "" ok, "password", or 
 ws WlanConnectSaved(const ws& ssid, int timeoutMs);    // "" joined, "password", "none" = not a saved network, or a message
 int PortalProbe();                                     // 0 online, 1 a sign-in page is in the way, -1 no answer
 int PortalVerdict(int httpStatus, const std::string& bodyStart);
-struct BtDev { ws name, id; bool connected = false; int battery = -1; };   // battery: percent, -1 = Windows does not know
+struct BtDev { ws name, id; bool connected = false; int battery = -1; std::vector<ws> ids; };   // ids: every Windows entry of this one device (classic + LE halves), so Forget touches only it   // battery: percent, -1 = Windows does not know
 ws BtAddressFromId(const ws& id);                          // "AABBCCDDEEFF", "" when the id has none
 std::vector<std::pair<ws, int>> BtBatteries();             // (device instance id in capitals, percent) for every Bluetooth device that reports its charge
-void BtForget(const ws& name, std::function<void(bool ok)> cb);
+void BtForget(const BtDev& dev, std::function<void(bool ok)> cb);
 void NetStart();
 void NetRefresh();
 void NetSetWifi(bool on); void NetSetBt(bool on); void NetSetAirplane(bool on);

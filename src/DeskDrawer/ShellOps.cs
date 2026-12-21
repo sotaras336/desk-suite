@@ -131,9 +131,15 @@ public static class ShellOps
 
     public static bool Move(IEnumerable<string> src, string destDir, IntPtr owner) => Run(FO_MOVE, src, destDir, FOF_ALLOWUNDO, owner);
 
+    /// Copy over what is already there without asking: an edited phone file going back. Errors are left to the caller to say.
+    public static bool CopyReplace(string file, string destDir, IntPtr owner) => Run(FO_COPY, new[] { file }, destDir, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | (ushort)FOF_NOERRORUI, owner);
+
     /// To the Recycle Bin (undoable). permanent = delete for good, with the shell's warning.
-    public static bool Delete(IEnumerable<string> paths, IntPtr owner, bool permanent = false) =>
-        Run(FO_DELETE, paths, null, permanent ? FOF_WANTNUKEWARNING : FOF_ALLOWUNDO, owner);
+    public static bool Delete(IEnumerable<string> paths, IntPtr owner, bool permanent = false, bool alreadyAsked = false) =>
+        Run(FO_DELETE, paths, null, permanent ? (alreadyAsked ? FOF_NOCONFIRMATION : FOF_WANTNUKEWARNING) : FOF_ALLOWUNDO, owner);
+
+    /// Can Delete send this to the Recycle Bin? Only a disk inside this PC has one: a phone, a USB stick / SD card and a network folder or drive do not, Windows deletes there for good.
+    public static bool CanRecycle(string path) => !Mtp.Is(path) && Reach.IsLocalDisk(path);
 
     // ---------- new items ----------
 

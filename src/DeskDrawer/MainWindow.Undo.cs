@@ -18,29 +18,88 @@ public partial class MainWindow
         if (_undo.Count == 0) { Flash("Nothing to undo"); return; }
         var u = _undo[^1]; _undo.RemoveAt(_undo.Count - 1);
         var h = Hwnd;
-        RunOp(() => u.Run(h), null, null, () => Flash("Undid " + u.Label));
+        RunOp(() =>
+        {
+            ShellOps.LastError = null; bool ok = u.Run(h);
+            if (!ok && ShellOps.LastError == null) ShellOps.LastError = "Couldn't undo the " + u.Label + ". It may have been changed or emptied from the Recycle Bin since";   // never end silently: the message used to be stale or empty
+            return ok;
+        }, null, null, () => Flash("Undid " + u.Label));
     }
 
     private static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
 
+    /// Size + last-write time of a file (a move keeps both), or null for a folder / anything unreadable.
+    internal static string? Sig(string p) { try { var f = new FileInfo(p.TrimEnd('\\')); return f.Exists ? f.Length + "|" + f.LastWriteTimeUtc.Ticks : null; } catch { return null; } }
+
+    /// What a move's undo may safely put back where (to, from), and how many it has to leave.
+    internal static (List<(string From, string To)> Back, int Left) PlanMoveBack(IEnumerable<(string From, string To, string? Sig)> moved)
+    {
+        var back = new List<(string From, string To)>(); int left = 0;
+        foreach (var g in moved.GroupBy(x => x.To, StringComparer.OrdinalIgnoreCase))
+        {
+            var items = g.ToList();
+            if (!Exists(g.Key)) { left += items.Count; continue; }
+            if (items.Count == 1) { if (!Exists(items[0].From)) back.Add((items[0].From, g.Key)); else left++; continue; }
+            string? here = Sig(g.Key);
+            var hits = items.Where(x => here != null && x.Sig == here && !Exists(x.From)).ToList();
+            if (hits.Count == 1) back.Add((hits[0].From, g.Key));
+            left += items.Count - (hits.Count == 1 ? 1 : 0);
+        }
+        return (back, left);
+    }
+
     /// Copy or move through the shell (its own progress and conflict dialogs), remembering how to take it back.
-    private void Transfer(IList<string> src, string dest, bool move, bool sameFolder)
+    private void Transfer(IList<string> src, string dest, bool move, bool sameFolder, bool fromClipboard = false)
     {
         var h = Hwnd;
         var landed = src.Select(p => Path.Combine(dest, Path.GetFileName(p.TrimEnd('\\')))).ToList();
         // only items that did not exist at the destination before can be undone safely (anything else was replaced or renamed by the shell)
-        var fresh = src.Select((p, i) => (From: p, To: landed[i])).Where(x => !Exists(x.To)).ToList();
-        RunOp(() => move ? ShellOps.Move(src, dest, h) : ShellOps.Copy(src, dest, h, keepBothOnCollision: sameFolder), landed, dest, () =>
+        // (Sig = what the item looked like before: told apart again later when several items with the same name land on one name)
+        var fresh = src.Select((p, i) => (From: p, To: landed[i], Sig: Sig(p))).Where(x => !Exists(x.To)).ToList();
+        bool phone = Mtp.Is(dest) || src.Any(Mtp.Is), allCount = phone || (!move && sameFolder);   // nothing to check: a phone has no paths to ask, "keep both" copies have new names
+        var left = new List<string>();   // what did not move / arrive (skipped, or the job was stopped)
+        RunOp(() =>
         {
-            Flash($"{(move ? "Moved" : "Copied")} " + (src.Count == 1 ? "“" + Path.GetFileName(src[0].TrimEnd('\\')) + "”" : $"{src.Count:N0} items"));
-            if (fresh.Count == 0 || (!move && sameFolder) || Mtp.Is(dest) || src.Any(Mtp.Is)) return;   // nothing on a phone can be undone from here   // "keep both" copies got new names we can't know
+            bool ok = move ? ShellOps.Move(src, dest, h) : ShellOps.Copy(src, dest, h, keepBothOnCollision: sameFolder);
+            if (!allCount) left = NotLanded(src.Select((p, i) => (p, landed[i], fresh.Any(x => x.From == p))).ToList(), move);
+            if (fromClipboard && move) Dispatcher.BeginInvoke(() => KeepCut(src, ok, phone, left));
+            return ok;
+        }, landed, dest, () =>
+        {
+            int done = src.Count - left.Count;
+            Flash($"{(move ? "Moved" : "Copied")} " + (left.Count > 0 ? $"{done:N0} of {src.Count:N0} items. The other {left.Count:N0} {(left.Count == 1 ? "was" : "were")} skipped"
+                : src.Count == 1 ? "“" + Path.GetFileName(src[0].TrimEnd('\\')) + "”" : $"{src.Count:N0} items"));
+            if (fresh.Count == 0 || allCount) return;   // nothing on a phone can be undone from here   // "keep both" copies got new names we can't know
             string what = (fresh.Count == 1 ? Path.GetFileName(fresh[0].To) : $"{fresh.Count} items");
             if (move)
-                PushUndo("move of " + what, owner => fresh.Where(x => Exists(x.To) && !Exists(x.From)).GroupBy(x => Path.GetDirectoryName(x.From)!)
-                                                      .All(g => ShellOps.Move(g.Select(x => x.To).ToList(), g.Key, owner)));
+                PushUndo("move of " + what, owner =>
+                {
+                    // a\report.txt and b\report.txt moved into one folder land on ONE name (the second replaced the first, or got a new name we can't know).
+                    // Such a name goes back only to the source it provably came from (same size and time); if that isn't certain it stays where it is.
+                    var (back, left) = PlanMoveBack(fresh);
+                    bool ok = back.GroupBy(x => Path.GetDirectoryName(x.From)!).All(g => ShellOps.Move(g.Select(x => x.To).ToList(), g.Key, owner));
+                    if (ok && left > 0) ShellOps.LastError = $"Put back {back.Count:N0} of {back.Count + left:N0}. The others were replaced, renamed or already moved, so they stay where they are";
+                    return ok && left == 0;
+                });
             else
-                PushUndo("copy of " + what, owner => { var del = fresh.Select(x => x.To).Where(Exists).ToList(); return del.Count == 0 || ShellOps.Delete(del, owner); });
+                PushUndo("copy of " + what, owner => { var del = fresh.Select(x => x.To).Distinct(StringComparer.OrdinalIgnoreCase).Where(Exists).ToList(); return del.Count == 0 || ShellOps.Delete(del, owner); });
         });
+    }
+
+    /// Which items did not really get there. Moved = gone from where it was. Copied = it is at the destination and is either new there, the same as the source, or a folder.
+    internal static List<string> NotLanded(IReadOnlyList<(string From, string To, bool Fresh)> items, bool move)
+    {
+        var shared = items.GroupBy(x => x.To, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);   // two items landing on one name: "new there" proves nothing
+        return items.Where(x => move ? Exists(x.From) : !(Exists(x.To) && (x.Fresh && !shared.Contains(x.To) || Directory.Exists(x.From) || Sig(x.From) == Sig(x.To)))).Select(x => x.From).ToList();
+    }
+
+    /// After a cut was pasted: the clipboard keeps only what is still waiting to be moved. Left alone when something else is on it by now.
+    private void KeepCut(IList<string> src, bool ok, bool phone, List<string> left)
+    {
+        if (ShellOps.ReadClipboard() is not { Cut: true } now || !now.Paths.SequenceEqual(src, StringComparer.OrdinalIgnoreCase)) return;
+        if (!ok && (phone || left.Count == src.Count)) return;   // stopped before anything moved: the cut survives as it was
+        try { if (left.Count == 0) Clipboard.Clear(); else ShellOps.SetClipboard(left, cut: true); } catch { }
+        SyncCut();
     }
 
     private void UndoRename(string from, string to) => PushUndo("rename", _ =>

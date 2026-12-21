@@ -472,8 +472,8 @@ void BarsWorkAreaUpkeep() {
             static int miss = 0; static uint64_t lastForce = 0;
             if (EqualRect(&want, &mi.rcWork)) { miss = 0; continue; }
             Log(L"bar %d (main screen): work area lost (%d..%d of %d), attempt %d", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, miss + 1);
-            if (++miss <= 2) { Dock::Remove(b->hwnd); Dock::Register(b->hwnd, b->mon, b->HeightPx()); }   // register again from scratch: re-sending only the position does nothing if Windows forgot the bar
-            else if (Now() - lastForce > 60000) { lastForce = Now(); SetLastError(0); BOOL spi = SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); DWORD spiErr = GetLastError(); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+            if (++miss <= 2) { Dock::Remove(b->hwnd); static int refused = 0; if (!Dock::Register(b->hwnd, b->mon, b->HeightPx()) && refused++ < 40) --miss; }   // Explorer still building its taskbar refuses the bar: that try does not count, ask again next second (up to 40 times)   // register again from scratch: re-sending only the position does nothing if Windows forgot the bar
+            else if (lastForce == 0 || Now() - lastForce > 60000) { lastForce = Now(); SetLastError(0); BOOL spi = SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); DWORD spiErr = GetLastError(); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
                 // probe (12 Dec, uni PC: 246+ failed attempts, only a DeskBar restart helped): did Windows refuse, or take it and get overridden?
                 MONITORINFO m2{sizeof m2}; GetMonitorInfoW(b->hmon, &m2); RECT sw{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &sw, 0); APPBARDATA ab{sizeof ab}; UINT_PTR st = SHAppBarMessage(ABM_GETSTATE, &ab);
                 Log(L"work area probe: SPI set=%d err=%lu, after: monitor work %d..%d, SPI_GETWORKAREA %d..%d, want %d..%d, hwnd visible=%d topmost=%d bar rect %d,%d,%d,%d, appbar state=%llu, bar hmon=%p primary=%p",
@@ -485,7 +485,7 @@ void BarsWorkAreaUpkeep() {
         static std::map<int, int> missOther; static std::map<int, uint64_t> lastSpi; int& mo = missOther[b->idx]; uint64_t& last = lastSpi[b->idx];
         if (EqualRect(&want, &mi.rcWork)) { mo = 0; continue; }
         Log(L"bar %d: work area lost (%d..%d of %d), attempt %d", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, mo + 1);
-        if (++mo <= 3) { Dock::Remove(b->hwnd); Dock::Register(b->hwnd, b->mon, b->HeightPx()); }
-        else if (Now() - last > 60000) { last = Now(); Log(L"bar %d: appbar route ignored, forced", b->idx); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0); }
+        if (++mo <= 3) { Dock::Remove(b->hwnd); static std::map<int, int> refusedO; if (!Dock::Register(b->hwnd, b->mon, b->HeightPx()) && refusedO[b->idx]++ < 40) --mo; }
+        else if (last == 0 || Now() - last > 60000) { last = Now(); Log(L"bar %d: appbar route ignored, forced", b->idx); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0); }
     }
 }

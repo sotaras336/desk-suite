@@ -14,7 +14,7 @@ namespace DeskDrawer;
 /// (your own tabs and window size stay as they were) and never goes to the background.
 public partial class MainWindow
 {
-    public sealed record PickRequest(string Folder, string Name, string Button, string[] Types, int TypeIndex, string Title, int L, int T, int R, int B, bool IsFolder = false);   // IsFolder: the dialog asks for a folder (read from its structure: its button can say anything, "Upload" in Chrome-based apps)
+    public sealed record PickRequest(string Folder, string Name, string Button, string[] Types, int TypeIndex, string Title, int L, int T, int R, int B, bool IsFolder = false, bool IsSave = false);   // IsFolder: the dialog asks for a folder (read from its structure: its button can say anything, "Upload" in Chrome-based apps)
 
     private PickRequest? _pick;
     private string[] _pickPatterns = Array.Empty<string>(); private int _pickType; private bool _pickAll, _pickSave;
@@ -26,9 +26,9 @@ public partial class MainWindow
     /// which is the lag you saw. Showing a window that has been drawn before takes a fraction of that.
     private static MainWindow? _spare;
 
-    public static MainWindow ForPick(string folder, string name, string button, string[] types, int typeIndex, string title, int l, int t, int r, int b, bool isFolder = false)
+    public static MainWindow ForPick(string folder, string name, string button, string[] types, int typeIndex, string title, int l, int t, int r, int b, bool isFolder = false, bool isSave = false)
     {
-        var req = new PickRequest(folder, name, string.IsNullOrWhiteSpace(button) ? "Open" : button, types, typeIndex, title, l, t, r, b, isFolder);
+        var req = new PickRequest(folder, name, string.IsNullOrWhiteSpace(button) ? "Open" : button, types, typeIndex, title, l, t, r, b, isFolder, isSave);
         var w = _spare ?? new MainWindow(req); _spare = null; w.PickUse(req); return w;
     }
 
@@ -135,7 +135,7 @@ public partial class MainWindow
             // the same folder as last time (the usual case: every Save goes to Downloads): keep the list that is already built and only bring it up to date, instead of reading and drawing it all again
             if (string.Equals(_tab.Current, p.Folder, StringComparison.OrdinalIgnoreCase) && _tab.Entries != null && !_tab.Loading) { List.SelectedItems.Clear(); RefreshActive(); }
             else NavigateTab(_tab, p.Folder, push: false); }
-        _pickType = p.TypeIndex; _pickSave = p.Button.Contains("Save", StringComparison.OrdinalIgnoreCase);
+        _pickType = p.TypeIndex; _pickSave = p.IsSave || p.Button.Contains("Save", StringComparison.OrdinalIgnoreCase);
         _pickPatterns = _pickType >= 0 && _pickType < p.Types.Length ? DialogSwitch.PatternsOf(p.Types[_pickType]) : Array.Empty<string>();
         Title = "DeskDrawer · " + (string.IsNullOrWhiteSpace(p.Title) ? p.Button : p.Title); PickHeadTitle.Text = string.IsNullOrWhiteSpace(p.Title) ? p.Button : p.Title; PickHeadApp.Text = "";
         WindowState = WindowState.Normal;
@@ -229,7 +229,20 @@ public partial class MainWindow
         }
         var full = names.Select(n => Path.IsPathRooted(n) ? n : Path.Combine(here!, n)).ToList();
         if (full.Count == 1 && Reach.Dir(full[0])) { Navigate(full[0]); PickName.Clear(); return; }
+        // Open: a name that isn't there would make Windows' own dialog come back to say so. The picker says it and stays. A URL or a wildcard is for the dialog to deal with.
+        if (!_pickSave && !typed.Contains("://") && typed.IndexOfAny(new[] { '*', '?' }) < 0)
+        {
+            var found = full.Select(PickFind).ToList(); if (found.Contains(null)) { Flash("File not found"); return; }
+            full = found.Select(x => x!).ToList();
+        }
         PickDone(full);
+    }
+
+    /// The path as it is, or with the chosen type's extension ("report" -> report.docx, as Windows' dialog finds it); null = neither is there.
+    private string? PickFind(string path)
+    {
+        if (Reach.File(path) || Reach.Dir(path)) return path;
+        return _pickPatterns.Where(p => p.StartsWith("*.")).Select(p => path + p[1..]).FirstOrDefault(Reach.File);
     }
 
     private void PickDone(List<string> paths) { Result = paths; Close(); }
@@ -269,6 +282,7 @@ public partial class MainWindow
         return true;   // never really closes: it steps off screen until FinishPick hides it
     }
     internal void TestAnswer(string path) => PickDone(new List<string> { path });   // the self-test answers the way a click on a file would
+    internal void TestType(string name) { PickName.Text = name; PickCommit(); }   // ...and this the way typing a name and pressing Enter would
 
     /// In the top-left corner of the screen the dialog is on (device pixels, so it lands on the right screen at any scaling).
     private void PickCentre()

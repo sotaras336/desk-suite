@@ -305,5 +305,9 @@ int RunSelfTest(const ws& outFile) {
         check(L"scaling change: a window you move takes the size Windows suggests, one that places itself stays", EqualRect(&a, &sug) && b.right - b.left == 300 && b.bottom - b.top == 200 && b.top == 400,
             Fmt(L"%d,%d,%d,%d | %d,%d,%d,%d", (int)a.left, (int)a.top, (int)a.right, (int)a.bottom, (int)b.left, (int)b.top, (int)b.right, (int)b.bottom));
     }
+    {   // DeskMode's "how it was" survives a restart
+        DockSnap a{{{L"\\\\.\\DISPLAY1", 60}, {L"\\\\.\\DISPLAY2", 144}}, 0, 1}, b;
+        check(L"DeskMode: the state saved before docking reads back the same; an empty file doesn't", DockSnapParse(DockSnapText(a), b) && b.rates == a.rates && b.mode == 0 && b.saver == 1 && !DockSnapParse("", b));
+    }
     out += Narrow(Fmt(L"%d failure(s)\r\n", fails)); WriteAtomic(outFile, out); return fails;
 }

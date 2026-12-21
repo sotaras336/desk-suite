@@ -18,7 +18,7 @@ public partial class PreviewPane : UserControl
     };
     private static readonly HashSet<string> ImageExt = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".ico", ".jfif", ".heic" };
 
-    private int _version;
+    private volatile int _version;
     private const int MaxText = 64 * 1024;
 
     public PreviewPane() { InitializeComponent(); Clear("Select a file to preview"); }
@@ -68,12 +68,15 @@ public partial class PreviewPane : UserControl
         var f = sel[0];
         TitleText.Text = f.Name; Subtitle.Text = f.TypeText;
         Row("Type", f.TypeText); Row("Size", f.SizeText); Row("Modified", f.ModifiedText); Row("Location", Path.GetDirectoryName(f.FullPath) ?? "");
-        try { Row("Created", (f.IsDir ? Directory.GetCreationTime(f.FullPath) : File.GetCreationTime(f.FullPath)).ToString("g")); } catch { }
-
         if (!f.IsDir && TextExt.Contains(f.Ext.Length > 0 ? f.Ext : f.Name))
         {
             PicCard.Visibility = Visibility.Collapsed; TextCard.Visibility = Visibility.Visible; Body.Text = "Loading…";
-            Task.Run(() => ReadText(f.FullPath)).ContinueWith(t => Dispatcher.BeginInvoke(() => { if (v == _version) Body.Text = t.Result; }));
+            Task.Run(() =>
+            {
+                if (v != _version) return;   // the selection has moved on: don't read for nobody
+                string made = Created(f.FullPath, false), text = ReadText(f.FullPath);
+                Dispatcher.BeginInvoke(() => { if (v == _version) { Row("Created", made); Body.Text = text; } });
+            });
             return;
         }
 
@@ -81,18 +84,24 @@ public partial class PreviewPane : UserControl
         string path = f.FullPath; bool image = !f.IsDir && ImageExt.Contains(f.Ext), dir = f.IsDir;
         Thumbs.OnSta(() =>
         {
+            if (v != _version) return;   // each step below can take seconds on a slow disk, so none starts for a selection that is gone
+            string made = Created(path, dir);
+            if (v != _version) return;
             var bs = Thumbs.Get(path, 512);
+            if (v != _version) return;
             string dims = ""; string folderInfo = "";
             if (image) { try { using var s = File.OpenRead(path); var fr = BitmapDecoder.Create(s, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None).Frames[0]; dims = $"{fr.PixelWidth} × {fr.PixelHeight}"; } catch { } }
-            if (dir) { try { int n = 0; foreach (var _ in Directory.EnumerateFileSystemEntries(path)) { if (++n >= 10000) break; } folderInfo = n >= 10000 ? "10,000+ items" : n == 1 ? "1 item" : $"{n:N0} items"; } catch { folderInfo = "Can't open"; } }
+            if (dir) { try { int n = 0; foreach (var _ in Directory.EnumerateFileSystemEntries(path)) { if (++n >= 10000 || v != _version) break; } folderInfo = n >= 10000 ? "10,000+ items" : n == 1 ? "1 item" : $"{n:N0} items"; } catch { folderInfo = "Can't open"; } }
             Dispatcher.BeginInvoke(() =>
             {
                 if (v != _version) return;
                 Pic.Source = bs; PicHint.Visibility = bs == null ? Visibility.Visible : Visibility.Collapsed; if (bs == null) PicHint.Text = "No preview";
-                Row("Dimensions", dims); Row("Contains", folderInfo);
+                Row("Created", made); Row("Dimensions", dims); Row("Contains", folderInfo);
             });
         });
     }
+
+    private static string Created(string path, bool dir) { try { return (dir ? Directory.GetCreationTime(path) : File.GetCreationTime(path)).ToString("g"); } catch { return ""; } }
 
     internal static bool IsText(string extOrName) => TextExt.Contains(extOrName);
     internal static bool IsImage(string ext) => ImageExt.Contains(ext);

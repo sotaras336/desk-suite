@@ -72,6 +72,21 @@ public static partial class SelfTest
             }
             A11y.SelfTest(Check);   // keyboard and screen reader basics (A11y.cs)
             SplitTest((n, ok, x) => Check(n, ok, x));   // tabs and split view (SelfTest.Split.cs): the rules, then a real window off screen
+            FreezeTest((n, ok, x) => Check(n, ok, x));   // SelfTest.Freezes.cs
+            Check("delete: only a disk inside this PC has a Recycle Bin (not a network folder or a phone)",
+                ShellOps.CanRecycle(f1) && !ShellOps.CanRecycle(@"\\localhost\C$\x.txt") && !ShellOps.CanRecycle(Mtp.Tag + "phone"));
+            {   // undo of a move where two files of one name landed on each other: the survivor goes back to its own folder, or stays
+                string ua = Path.Combine(root, "ua"), ub = Path.Combine(root, "ub"), uc = Path.Combine(root, "uc"); foreach (var d in new[] { ua, ub, uc }) Directory.CreateDirectory(d);
+                string x = Path.Combine(ua, "r.txt"), y = Path.Combine(ub, "r.txt"), to = Path.Combine(uc, "r.txt"); File.WriteAllText(x, "from a"); File.WriteAllText(y, "from b, longer");
+                var moved = new[] { (From: x, To: to, Sig: MainWindow.Sig(x)), (From: y, To: to, Sig: MainWindow.Sig(y)) };
+                File.Delete(x); File.Move(y, to);
+                var (back, left) = MainWindow.PlanMoveBack(moved);
+                Check("undo move, same name: the survivor goes back to its own folder", back.Count == 1 && back[0].From == y && left == 1);
+                File.WriteAllText(to, "edited since");
+                (back, left) = MainWindow.PlanMoveBack(moved);
+                Check("undo move, same name: left alone when it can't be told whose it is", back.Count == 0 && left == 2);
+                foreach (var d in new[] { ua, ub, uc }) Directory.Delete(d, true);
+            }
             Check("new folder name", Path.GetFileName(ShellOps.NewFolder(root)) == "New folder");
             Check("new folder, second one", Path.GetFileName(ShellOps.NewFolder(root)) == "New folder (2)");
             Check("new text file", File.Exists(ShellOps.NewTextFile(root)));

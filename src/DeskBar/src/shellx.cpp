@@ -124,8 +124,8 @@ void Explorer::Restore(bool rebuild) {   // always back to a visible, docked tas
     if (rebuild && IsWin11()) { HWND t = WaitForTray(1500); if (t && !HasPanel(t)) { RebuildExplorer(t); ShowTrays(); } }
     Log(L"Windows taskbar restored");
 }
-void Dock::Register(HWND h, const RECT& mon, int hpx) {
-    APPBARDATA abd{sizeof abd}; abd.hWnd = h; abd.uCallbackMessage = WM_APP + 0x55; UINT_PTR ok = SHAppBarMessage(ABM_NEW, &abd); Log(L"appbar register: %s", ok ? L"ok" : L"REFUSED"); Reserve(h, mon, hpx);
+bool Dock::Register(HWND h, const RECT& mon, int hpx) {
+    APPBARDATA abd{sizeof abd}; abd.hWnd = h; abd.uCallbackMessage = WM_APP + 0x55; UINT_PTR ok = SHAppBarMessage(ABM_NEW, &abd); Log(L"appbar register: %s", ok ? L"ok" : L"REFUSED"); Reserve(h, mon, hpx); return ok != 0;
 }
 void Dock::Reserve(HWND h, const RECT& mon, int hpx) {
     APPBARDATA abd{sizeof abd}; abd.hWnd = h; abd.uEdge = ABE_BOTTOM; abd.rc = {mon.left, mon.bottom - hpx, mon.right, mon.bottom};

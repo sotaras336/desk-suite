@@ -287,7 +287,8 @@ struct WifiPage : PageBase {
 // ======================================================= Bluetooth
 wchar_t BtGlyph(const ws& name) {
     ws n = Lower(name); auto has = [&](const wchar_t* s) { return n.find(s) != ws::npos; };
-    if (has(L"pen")) return 0xEDC6; if (has(L"mouse")) return 0xE962; if (has(L"keyboard")) return 0xE765;
+    auto word = [&](const wchar_t* w) { size_t L = wcslen(w); for (size_t i = n.find(w); i != ws::npos; i = n.find(w, i + 1)) if ((i == 0 || !iswalpha(n[i - 1])) && (i + L >= n.size() || !iswalpha(n[i + L]))) return true; return false; };   // "pen" the pen, not the middle of "Spencer's iPhone"
+    if (word(L"pen")) return 0xEDC6; if (has(L"mouse")) return 0xE962; if (has(L"keyboard")) return 0xE765;
     if (has(L"speaker") || has(L"flip") || has(L"charge") || has(L"boom") || has(L"soundlink") || (n.size() > 3 && n.substr(n.size() - 3) == L" go")) return 0xE7F5;
     if (has(L"bud") || has(L"pod") || has(L"head") || has(L"jbl") || has(L"ear") || has(L"sony")) return 0xE7F6;
     if (has(L"phone") || has(L"galaxy") || has(L"pixel") || has(L"ultra")) return 0xE8EA;
@@ -361,7 +362,7 @@ struct BtPage : PageBase {
     }
     void Forget(const BtDev& d) {
         ws id = d.id; status[id] = L"Forgetting…"; Render(devs); EnsureDots(); GUARD
-        BtForget(d.name, [this, w_, id](bool ok) {
+        BtForget(d, [this, w_, id](bool ok) {
             IFALIVE status.erase(id); selected.clear();
             if (ok) { Load(); NetRefresh(); return; }
             status[id] = L"Windows wouldn't forget it"; Render(devs); UiOnce(4000, [this, w_, id] { IFALIVE status.erase(id); Render(devs); });
@@ -937,7 +938,8 @@ struct DeskModeRates : PageBase {
             dm::Strip(c, rs, chosen, std::min<int>(8, (int)rs.size()), [this, dev, rates](int i) {
                 GUARD std::thread([this, w_, dev, rates, i] { SetScreenRates({{dev, rates[i]}}); UiPost([this, w_] { IFALIVE q->ShowDetail(MakeDeskModeRates(q), true); }); }).detach(); });
         }
-        auto* note = MkLabel(this, L"Each change makes Windows blank the screen for a moment.", FText(11.5f), Col(K::White, 0xA0)); note->wrap = true; note->margin = Thick(4, 2, 0, 0);
+        bool anyInt = false, anyExt = false; for (auto& sc : ScreenModes()) (sc.internal ? anyInt : anyExt) = true;
+        auto* note = MkLabel(this, anyInt && anyExt ? L"The built-in screen changes smoothly. A monitor goes dark for a moment on each change." : anyExt ? L"A monitor goes dark for a moment on each change." : L"The built-in screen changes smoothly, without going dark.", FText(11.5f), Col(K::White, 0xA0)); note->wrap = true; note->margin = Thick(4, 2, 0, 0);
     }
 };
 View* MakeDeskModeRates(QuickPanel* q) { dm::Scope s; return new DeskModeRates(q); }   // DeskMode's own colour, like the page it opens from
@@ -950,7 +952,8 @@ struct DeskModeSettings : PageBase {
         auto* bk = IconBtn(h, 0xE72B, 32, 14, [p] { p->ShowDetail(MakeDisplayPage(p), true); }); bk->bg = Brush{}; bk->tip = L"Back";
         auto* t = MkLabel(h, L"Settings", FText(17, 600)); t->va = Al::Center;
         auto* sub = MkLabel(this, L"Everything here applies as soon as you change it.", FText(12), Col(K::White, 0xA0)); sub->margin = Thick(4, 0, 0, 4);
-        auto scr = ScreenModes(); std::vector<int> lap, mon; for (auto& s : scr) (s.internal ? lap : mon) = s.rates;
+        auto scr = ScreenModes(); std::vector<int> lap, mon; for (auto& s : scr) { if (s.internal) lap = s.rates; else for (int r : s.rates) if (std::find(mon.begin(), mon.end(), r) == mon.end()) mon.push_back(r); }   // every monitor's rates, not just the last one's
+        std::sort(mon.begin(), mon.end());
         auto rateStrip = [&](View* c, const ws& label, const std::vector<int>& rates, int* val, bool withMax) {
             if (rates.empty()) return; auto* l = MkLabel(c, label, FText(12.5f), Col(K::White, 0xB0)); l->margin = Thick(2, 8, 0, 6);
             std::vector<ws> items; std::vector<int> vals; if (withMax) { items.push_back(L"Max"); vals.push_back(0); } for (int r : rates) { items.push_back(std::to_wstring(r)); vals.push_back(r); }

@@ -72,12 +72,16 @@ public static partial class SelfTest
                 {
                     var d = DialogSwitch.Describe(dlg);
                     Check("save: the dialog's folder, name, button and file types are read", d.Folder.Contains("Windows", StringComparison.OrdinalIgnoreCase) && d.Name == "keep.txt" && d.Button.Contains("Save"), $"(file types are best effort: this Windows may not expose them) folder=\"{d.Folder}\" name=\"{d.Name}\" button=\"{d.Button}\" patterns=\"{string.Join(";", d.Patterns)}\" title=\"{d.Title}\"");
+                    Check("save: known as a Save dialog by structure", DialogSwitch.IsSavePick(dlg));
+                    IntPtr ok = IntPtr.Zero; EnumChildWindows(dlg, (c, _) => { if (GetDlgCtrlID(c) == 1) ok = c; return ok == IntPtr.Zero; }, IntPtr.Zero);
+                    SendMessage(ok, 0x000C /*WM_SETTEXT*/, IntPtr.Zero, new System.Text.StringBuilder("&Export")); var x = DialogSwitch.Describe(dlg);
+                    Check("save: still known as Save when the app renames the button", x.Button == "Export" && DialogSwitch.IsSavePick(dlg), $"button=\"{x.Button}\"");
                     DialogSwitch.Fill(dlg, new() { saved });
                 });
             Check("save: the app receives the path that was picked", got == saved, $"got \"{got}\"");
 
             got = Run("$d = New-Object System.Windows.Forms.OpenFileDialog; $d.InitialDirectory = 'C:\\Windows'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) }",
-                dlg => { var d = DialogSwitch.Describe(dlg); Check("open: the button is Open", d.Button.Contains("Open"), $"button=\"{d.Button}\""); DialogSwitch.Fill(dlg, new() { a }); });
+                dlg => { var d = DialogSwitch.Describe(dlg); Check("open: the button is Open", d.Button.Contains("Open"), $"button=\"{d.Button}\""); Check("open: not taken for a Save dialog", !DialogSwitch.IsSavePick(dlg)); DialogSwitch.Fill(dlg, new() { a }); });
             Check("open: one file (a name with a space)", got == a, $"got \"{got}\"");
 
             got = Run("$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.InitialDirectory = 'C:\\Windows'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileNames -join '|') }",
@@ -109,6 +113,16 @@ public static partial class SelfTest
                 Check("cancel: the app is told Cancel and its own dialog never shows", r2 == "Cancel" && !flashed, $"got \"{r2}\", dialog shown: {flashed}");
                 Pump(300); Check("cancel: the picker is gone", !DialogSwitch.PickerOpen && !Application.Current.Windows.OfType<MainWindow>().Any(w => w.IsVisible));
                 if (!ps2.HasExited) ps2.Kill();
+                // Open, a typed name that isn't there: the picker stays and Windows' dialog stays away; then a real name without its extension is found
+                var ps4 = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"" + head + "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.InitialDirectory = 'C:\\Windows'; $d.Filter = 'Text (*.txt)|*.txt'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) }\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+                sw.Restart(); while (!DialogSwitch.PickerOpen && sw.ElapsedMilliseconds < 10000) Pump(25);
+                DialogSwitch.TestType(Path.Combine(root, "no such file")); bool shown = false;
+                for (int i = 0; i < 40; i++) { Pump(50); EnumWindows((h, _) => { GetWindowThreadProcessId(h, out uint pp); if (pp == ps4.Id && DialogSwitchProbe(h) && IsWindowVisible(h) && !(GetLayeredWindowAttributes(h, out uint k4, out byte a4, out uint f4) && a4 == 0)) shown = true; /* see-through counts as not on screen, as above */ return true; }, IntPtr.Zero); }
+                Check("open, missing name: the picker stays and Windows' dialog never shows", DialogSwitch.PickerOpen && !shown && !ps4.HasExited, $"picker open: {DialogSwitch.PickerOpen}, dialog shown: {shown}");
+                DialogSwitch.TestType(Path.Combine(root, "two")); Pump(2500);
+                string r4 = ps4.WaitForExit(4000) ? ps4.StandardOutput.ReadToEnd().Trim() : "(still open)";
+                Check("open, name without its extension: found", r4 == b, $"got \"{r4}\"");
+                if (!ps4.HasExited) ps4.Kill();
                 // A folder picker (the Vista-style "Select Folder" Quartus shows): the app gets the folder that was open in the picker
                 string fps = Path.Combine(root, "pickfolder.ps1"), target = Path.Combine(root, "chosen folder"); Directory.CreateDirectory(target);
                 File.WriteAllText(fps, "Add-Type -TypeDefinition @'\nusing System; using System.Runtime.InteropServices;\n" +

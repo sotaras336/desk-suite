@@ -63,7 +63,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) => { if (App.SnapshotFile == null && App.UiTest == null && _pick == null) ScreenFit.Apply(this); };   // sized above from the MAIN screen: keep it inside the screen it actually opened on
         DpiChanged += (_, _) => ThumbsSoon();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
         MouseMove += (_, _) => MaxBtn.Tag = null;   // back in the client area: no longer over the (hit-test) maximise button
-        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(); _ = OpenWithApps.IndexAsync(); };
+        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); PhoneEdit.CleanOnce(); ShellNew.Preload(); ShellMenu.WarmUp(); _ = OpenWithApps.IndexAsync(); };
         Closing += (_, e) => { if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } };
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewMouseDown += (_, e) => { if (e.ChangedButton == MouseButton.XButton1) { GoBack(); e.Handled = true; } else if (e.ChangedButton == MouseButton.XButton2) { GoForward(); e.Handled = true; } };   // the mouse's back / forward buttons
@@ -434,7 +434,7 @@ public partial class MainWindow : Window
         else if (key == Key.Escape && CancelZip()) { }   // a compress or extract in progress: Esc stops it
         else if (key == Key.F5) ReloadActive();
         else if (alt && key == Key.P) SetPreview(!_previewOpen);
-        else if ((ctrl && key == Key.L) || key == Key.F4 || (alt && key == Key.D)) EditAddress();
+        else if ((ctrl && key == Key.L) || (key == Key.F4 && !alt) || (alt && key == Key.D)) EditAddress();
         else if ((ctrl && key == Key.E) || key == Key.F3) Search.Focus();
         else if (ctrl && shift && key == Key.C && Keyboard.FocusedElement is not TextBox) CopyPaths();
         else if (ctrl && key == Key.H) ToggleHidden();
@@ -528,18 +528,30 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(() => CrumbScroll.ScrollToRightEnd(), DispatcherPriority.Loaded);
     }
 
-    private void ShowSubfolders(FrameworkElement anchor, string path)
+    private async void ShowSubfolders(FrameworkElement anchor, string path)
     {
-        var m = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        try
+        bool hidden = _settings.ShowHidden;
+        var listing = Task.Run(() =>   // off the window's thread: a disk that is asleep or gone can take 20 s to list
         {
-            var dirs = new DirectoryInfo(path).EnumerateDirectories().Where(d => (d.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0 || _settings.ShowHidden)
-                .Select(d => d.Name).OrderBy(n => n, Comparer<string>.Create(StrCmpLogicalW)).Take(300).ToList();
-            foreach (var n in dirs) { var mi = new MenuItem { Header = n.Replace("_", "__") }; string target = Path.Combine(path, n); mi.Click += (_, _) => Navigate(target); m.Items.Add(mi); }
+            try
+            {
+                return new DirectoryInfo(path).EnumerateDirectories().Where(d => (d.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0 || hidden)
+                    .Select(d => d.Name).OrderBy(n => n, Comparer<string>.Create(StrCmpLogicalW)).Take(300).ToList();
+            }
+            catch { return new List<string>(); }
+        });
+        ContextMenu Menu() => new() { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        ContextMenu? wait = null;
+        if (await Task.WhenAny(listing, Task.Delay(150)) != listing)   // only a slow disk gets "Loading…": a quick one must not flash it
+        {
+            _lastMenu = wait = Menu(); wait.Items.Add(new MenuItem { Header = "Loading…", IsEnabled = false }); wait.IsOpen = true;
         }
-        catch { }
+        var dirs = await listing;
+        if (wait != null) { if (!wait.IsOpen) return; wait.IsOpen = false; }   // dismissed meanwhile: nothing pops up later
+        var m = Menu();   // built closed and opened once: filling a menu that is already open took seconds for 300 rows
+        foreach (var n in dirs) { var mi = new MenuItem { Header = n.Replace("_", "__") }; string target = Path.Combine(path, n); mi.Click += (_, _) => Navigate(target); m.Items.Add(mi); }
         if (m.Items.Count == 0) m.Items.Add(new MenuItem { Header = "No folders", IsEnabled = false });
-        m.IsOpen = true;
+        _lastMenu = m; m.IsOpen = true;
     }
 
     // ---------- view menu: preview pane, hidden files, colour ----------
@@ -690,7 +702,7 @@ public partial class MainWindow : Window
     {
         var m = DropDown(anchor);
         AddSortItems(m.Items);
-        m.IsOpen = true;
+        _lastMenu = m; m.IsOpen = true;
     }
 
     private void ShowViewMenu(FrameworkElement anchor)
@@ -707,7 +719,7 @@ public partial class MainWindow : Window
         foreach (var t in Theme.All) { var id = t.Id; color.Items.Add(MI(t.Name, t.Id == Theme.Current.Id ? Check : "", () => SetTheme(id))); }
         AddColourExtras(color.Items);
         m.Items.Add(color);
-        m.IsOpen = true;
+        _lastMenu = m; m.IsOpen = true;
     }
 
     private void ShowFilterMenu(FrameworkElement anchor)
@@ -718,7 +730,7 @@ public partial class MainWindow : Window
             var kind = k; m.Items.Add(MI(k.Length == 0 ? "Everything" : k, _tab.Kind == k ? Check : "", () => { _tab.Kind = kind; ApplyFilter(_tab); UpdateStatus(); }));
             if (k.Length == 0 || k == "Files") m.Items.Add(new Separator());
         }
-        m.IsOpen = true;
+        _lastMenu = m; m.IsOpen = true;
     }
 
     private void ShowMoreMenu(FrameworkElement anchor)
@@ -734,7 +746,7 @@ public partial class MainWindow : Window
         m.Items.Add(new Separator());
         if (Updater.Newer) m.Items.Add(MI("Update DeskDrawer now", "", UpdateNow, bold: true));
         m.Items.Add(MI("Settings", "", ShowSettings, "Ctrl+,"));   // the switches that used to sit here are in the Settings window now, each with a line saying what it does
-        m.IsOpen = true;
+        _lastMenu = m; m.IsOpen = true;
     }
 
     // ---------- updates (Updater.cs) ----------
@@ -822,7 +834,7 @@ public partial class MainWindow : Window
         tab.Cts?.Cancel(); var cts = tab.Cts = new CancellationTokenSource(); tab.Loading = true; tab.Error = null;
         string path = tab.Current!; bool showHidden = _settings.ShowHidden;
         if (path is RecentTag or ThisPcTag) { Done(new List<FileEntry>(), null); return; }   // these pages build their own content
-        if (path == HomeTag || path == QuickTag) { Pinned.Read(pins => Done(pins.Select(p => new FileEntry(new DirectoryInfo(p.Path))).ToList(), null)); return; }
+        if (path == HomeTag || path == QuickTag) { Pinned.Read(pins => Task.Run(() => { var rows = PinRows(pins); Dispatcher.BeginInvoke(() => Done(rows, null)); })); return; }
         if (IsSearch(path)) { RunSearch(tab, path, showHidden, cts, Done); return; }
         if (Places.Is(path)) { LoadPlace(path, cts, Done); return; }   // the Recycle Bin and the Network (MainWindow.Places.cs)
         if (Mtp.Is(path))   // a phone: its own folder reader, and it may take a few seconds
@@ -874,6 +886,16 @@ public partial class MainWindow : Window
             if (!IsVirtual(path))   // Home holds whole drives and OneDrive, search results come from everywhere: too much to add up
                 FolderSizes.Start(list, cts.Token, () => { if (_sortKey == "Size" && tab.View != null) ApplySort(tab.View); if (tab == _tab) UpdateSelectionStatus(); });
         }
+    }
+
+    /// Home's rows for the pinned folders, one task each so a disk that does not answer only holds up its own: after waitMs it gets a plain row made without asking the disk.
+    internal static List<FileEntry> PinRows(IReadOnlyList<(string Name, string Path)> pins, Func<string, FileEntry>? read = null, int waitMs = 2500)
+    {
+        read ??= p => { var d = new DirectoryInfo(p); return d.Exists ? new FileEntry(d) : throw new DirectoryNotFoundException(p); };
+        var tasks = pins.Select(p => Task.Factory.StartNew(() => read(p.Path), TaskCreationOptions.LongRunning)).ToArray();
+        try { Task.WaitAll(tasks, waitMs); } catch (AggregateException) { }
+        return pins.Select((p, i) => tasks[i].IsCompletedSuccessfully ? tasks[i].Result
+            : new FileEntry(p.Path, Path.GetFileName(p.Path.TrimEnd('\\')) is { Length: > 0 } n ? n : p.Path, true, 0, DateTime.MinValue, false)).ToList();
     }
 
     /// Re-reads the open folder and keeps what was selected.
@@ -1157,11 +1179,11 @@ public partial class MainWindow : Window
     private void OpenFromPhone(string path)
     {
         string dir = Path.Combine(Path.GetTempPath(), "DeskDrawer phone", Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(dir);
-        Flash("Copying “" + Mtp.Leaf(path) + "” from the phone…"); var h = Hwnd;
+        Flash("Copying “" + Mtp.Leaf(path) + "” from the phone…"); var h = Hwnd; Task.Run(() => PhoneEdit.CleanOld());
         Task.Run(() => ShellOps.Copy(new[] { path }, dir, h)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
             string file = Path.Combine(dir, Mtp.Leaf(path));
-            if (t.Status == TaskStatus.RanToCompletion && t.Result && File.Exists(file)) { try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception ex) { Flash(ex.Message); } }
+            if (t.Status == TaskStatus.RanToCompletion && t.Result && File.Exists(file)) { try { WatchPhoneCopy(path, file, h); Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception ex) { Flash(ex.Message); } }
             else Flash(ShellOps.LastError ?? "Couldn't copy it from the phone");
         }));
     }
@@ -1207,8 +1229,7 @@ public partial class MainWindow : Window
         if ((IsVirtual(destDir) && !Mtp.Is(destDir)) || ShellOps.ReadClipboard() is not { } clip) return;
         var (paths, cut) = clip; bool sameFolder = paths.All(p => string.Equals(Path.GetDirectoryName(p), destDir, StringComparison.OrdinalIgnoreCase));
         if (cut && sameFolder) return;
-        Transfer(paths, destDir, cut, sameFolder);
-        if (cut) { try { Clipboard.Clear(); } catch { } SyncCut(); }
+        Transfer(paths, destDir, cut, sameFolder, fromClipboard: true);   // a cut stays on the clipboard until the files have really moved
     }
 
     private void DeleteSelection(bool permanent)
@@ -1218,7 +1239,14 @@ public partial class MainWindow : Window
         var p = sel.Select(x => x.FullPath).ToList(); var owner = Hwnd;
         string what = sel.Count == 1 ? "“" + sel[0].Name + "”" : $"{sel.Count:N0} items", dir = _tab.Current!;
         var next = NeighbourOf(sel);   // like File Explorer: the item after (or before) the deleted ones takes the selection, so Delete can be pressed again
-        RunOp(() => ShellOps.Delete(p, owner, permanent), next == null ? null : new[] { next }, dir, () =>
+        bool asked = false;
+        if (!permanent && p.Any(x => !ShellOps.CanRecycle(x)))
+        {   // a phone, USB stick or network folder has no Recycle Bin: say so before, instead of claiming afterwards that Ctrl+Z can bring it back
+            if (MessageBox.Show(this, $"{what} can't go to the Recycle Bin from here (a phone, USB drive or network folder has none).\n\nIt would be deleted for good, and Ctrl+Z can't bring it back. Delete it for good?",
+                    "DeskDrawer", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            permanent = true; asked = true;
+        }
+        RunOp(() => ShellOps.Delete(p, owner, permanent, asked), next == null ? null : new[] { next }, dir, () =>
         {
             if (permanent) { Flash($"Deleted {what} for good"); return; }
             Flash($"Moved {what} to the Recycle Bin. Ctrl+Z takes it back");
@@ -1407,7 +1435,7 @@ public partial class MainWindow : Window
             AddItemExtras(items, sel);
             items.Add(new Separator());
             var paths = sel.Select(x => x.FullPath).ToList();
-            items.Add(MoreMenu(paths));
+            items.Add(MoreMenu(paths, sel.All(x => x.IsDir)));
         }
         m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
     }
@@ -1417,7 +1445,7 @@ public partial class MainWindow : Window
     { "Open", "Open in new tab", "Open in new window", "Open in DeskDrawer", "Open with...", "Open with…", "Open in Terminal", "Cut", "Copy", "Paste", "Delete", "Rename", "Copy as path", "Properties" };
 
     /// "More options": the Windows and other apps' entries (Send to, Share, OneDrive, antivirus...) as a submenu that is there at once.
-    private MenuItem MoreMenu(List<string> paths)
+    private MenuItem MoreMenu(List<string> paths, bool allDirs)
     {
         var more = MI("More options", "\uE712", () => { });
         void Fill(ItemCollection into, List<ShellMenu.ShellEntry> entries, string[] trail)
@@ -1429,12 +1457,12 @@ public partial class MainWindow : Window
                 var names = trail.Append(e.Text).ToArray(); var mi = new MenuItem { Header = e.Text };
                 if (e.Icon != null) mi.Icon = new Image { Source = e.Icon, Width = 16, Height = 16, Stretch = Stretch.Uniform };
                 if (e.Children != null) { Fill(mi.Items, e.Children, names); KeepSide(mi); }
-                else if (names.Length == 2 && names[0] == "Open with" && paths.Count == 1 && File.Exists(paths[0]) && e.Text.StartsWith("Choose", StringComparison.OrdinalIgnoreCase)) mi.Click += (_, _) => OpenWithWindow.Pick(this, paths[0], Flash);   // Windows' own "Choose another app" dialog is replaced by ours
+                else if (names.Length == 2 && names[0] == "Open with" && paths.Count == 1 && !allDirs && e.Text.StartsWith("Choose", StringComparison.OrdinalIgnoreCase)) mi.Click += (_, _) => OpenWithWindow.Pick(this, paths[0], Flash);   // Windows' own "Choose another app" dialog is replaced by ours
                 else mi.Click += (_, _) => RunWindowsEntry(paths, names);
                 into.Add(mi);
             }
         }
-        if ((paths.All(Directory.Exists) ? ShellMenu.FolderSample : ShellMenu.FileSample) is { } sample) Fill(more.Items, sample, Array.Empty<string>());
+        if ((allDirs ? ShellMenu.FolderSample : ShellMenu.FileSample) is { } sample) Fill(more.Items, sample, Array.Empty<string>());
         if (paths.All(InOneDrive))   // OneDrive's own two: the sample file isn't in OneDrive, so they are not among the entries read ahead
         {
             if (more.Items.Count > 0 && more.Items[^1] is not Separator) more.Items.Add(new Separator());
