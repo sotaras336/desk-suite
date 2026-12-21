@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "pch.h"
 
 // ---------- strings / paths ----------
@@ -70,6 +70,9 @@ struct Settings {
     bool dmMaxSaverOff = true, dmEasySaverOn = true;
     bool showMedia = true, showBatteryPercent = true;
     bool hoverMagnify = false;   // optional, off by default: app icons grow under the mouse with a liquid bounce
+    bool taskViewButton = false;   // a button next to Start that opens Windows' own Task view
+    bool notifBell = false;   // the optional bell on the bar (off by default: no new icons)
+    bool notifCentre = true;   // Win+N and the bell open DeskBar's own notifications centre (notifpanel.cpp); off: Windows' own
     bool clipHistory = true, clipWinV = true;   // clipboard history (clipboard.cpp) and Win+V opening it instead of Windows' own
     std::vector<ws> mirrorDevices;
     std::vector<ws> quickFolders; bool foldersInit = false;

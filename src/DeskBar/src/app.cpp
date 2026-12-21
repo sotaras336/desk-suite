@@ -105,22 +105,25 @@ int RunTaskbar(bool real) {
     UiTimer(250, AppTick);
     // everything below is deferred: the bar is what you are waiting for
     UiOnce(100, [real] {
-        SysStart(); MirrorStart();
-        if (real) { if (!g_sup) HooksEnsure(GetCurrentProcessId()); HooksListen(); ClipStart(); StartSlowChecks(); WinMoveStart(); RestoreMinAnimate(); DeskModeHotkeysStart(); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; GesturesStart(); }
-        PrewarmPanels();
-        CatalogLoad(); UiOnce(CatalogApps().empty() ? 500 : 4000, [] { CatalogRefresh([] { InvalidateAllWnds(); }); }); UiOnce(10000, ProgramsLoadAsync); CatalogWatch([] { InvalidateAllWnds(); }); FileIndexStart();
+#define BSTEP(x) x
+        BSTEP(SysStart()); BSTEP(MirrorStart());
+        if (real) { if (!g_sup) BSTEP(HooksEnsure(GetCurrentProcessId())); BSTEP(HooksListen()); BSTEP(ClipStart()); BSTEP(NotifStart()); BSTEP(StartSlowChecks()); BSTEP(WinMoveStart()); BSTEP(RestoreMinAnimate()); BSTEP(DeskModeHotkeysStart()); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; BSTEP(GesturesStart()); }
+        BSTEP(PrewarmPanels());
+        BSTEP(CatalogLoad()); UiOnce(CatalogApps().empty() ? 500 : 4000, [] { CatalogRefresh([] { InvalidateAllWnds(); }); }); UiOnce(10000, ProgramsLoadAsync); BSTEP(CatalogWatch([] { InvalidateAllWnds(); })); BSTEP(FileIndexStart());
         if (!S.pinsImported) {   // first run: start with the pins Windows' taskbar had; a DeskBar that already has pins keeps its own
             if (!S.taskbarPins.empty()) { S.pinsImported = true; SaveSettingsSoon(); }
             else std::thread([] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); auto v = WindowsTaskbarPins(); CoUninitialize(); UiPost([v] { if (S.taskbarPins.empty()) S.taskbarPins = v; S.pinsImported = true; SaveSettingsSoon(); BarsSync(); }); }).detach();
         }
-        if (real || GetEnvironmentVariableW(L"DESK_UPDATE_BASE", nullptr, 0)) UpdateStart();   // a dev copy never asks GitHub (unless a test points it at a local server)
+        if (real || GetEnvironmentVariableW(L"DESK_UPDATE_BASE", nullptr, 0)) BSTEP(UpdateStart());   // a dev copy never asks GitHub (unless a test points it at a local server)
         if (real) std::thread([] { Sleep(60000); EnsureSignInTask(); EdgeSwipeOnUpdate(); }).detach();   // sign-in is crowded: look after the first minute
         Boot(L"services started");
+#undef BSTEP
     });
     if (g_clickX >= 0) UiOnce(1000, [] { if (AllBars().empty()) return; HWND h = AllBars()[0]->hwnd; LPARAM lp = MAKELPARAM(g_clickX, g_clickY); SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp); Sleep(80); SendMessageW(h, WM_LBUTTONUP, 0, lp); });   // debug: --click x,y (device px) on the first bar
     if (!g_perf.empty()) UiOnce(12000, [] { StartPerf(g_perf); });   // dev: after the app list and programs are in
+    PreviewProbeStart();
     if (g_stall) UiOnce(2000, [] { StallForTest(9); });
-    if (g_openPreview) UiOnce(1200, [] { for (auto* b : AllBars()) for (auto* t : b->btns) if (t->e.wins.size()) { PreviewOpen(t->Req(false)); return; } });
+    if (g_openPreview) UiOnce(1200, [] { for (auto* b : AllBars()) for (auto* t : b->btns) if (t->e.wins.size()) { PreviewOpen(t->Req(false), L"startup --open-preview"); return; } });
     if (g_openPanel != Panel::None) UiOnce(1200, [] {
         if (AllBars().empty()) return; TogglePanel(g_openPanel, AllBars()[0]);
         if (g_openPanel == Panel::Quick && !g_page.empty()) UiOnce(400, [] {
@@ -150,7 +153,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     auto val = [&](const wchar_t* a) -> ws { for (int i = 1; i + 1 < argc; i++) if (EqI(argv[i], a)) return argv[i + 1]; return {}; };
     if (!val(L"--screen").empty()) g_devScreen = val(L"--screen");
     if (!val(L"--snap").empty()) { g_snapMs = _wtoi(val(L"--snap").c_str()); g_snapDir = val(L"--snapdir"); if (g_snapDir.empty()) g_snapDir = DataDir(); }
-    { ws o = val(L"--open"); g_openPanel = o == L"start" ? Panel::Start : o == L"quick" ? Panel::Quick : o == L"clock" ? Panel::Clock : o == L"clip" ? Panel::Clip : Panel::None; g_openPreview = o == L"preview"; g_openSettings = o == L"settings"; g_stall = o == L"stall"; }
+    { ws o = val(L"--open"); g_openPanel = o == L"start" ? Panel::Start : o == L"quick" ? Panel::Quick : o == L"clock" ? Panel::Clock : o == L"clip" ? Panel::Clip : o == L"notif" ? Panel::Notif : Panel::None; g_openPreview = o == L"preview"; g_openSettings = o == L"settings"; g_stall = o == L"stall"; }
     { ws c = val(L"--click"); if (c.find(L',') != ws::npos) { g_clickX = _wtoi(c.c_str()); g_clickY = _wtoi(c.c_str() + c.find(L',') + 1); } }
     g_perf = val(L"--perf");
     g_wifiPreview = val(L"--wifipreview"); g_page = val(L"--page"); g_withTray = has(L"--tray"); g_sup = has(L"--sup");
@@ -159,7 +162,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (has(L"--pastedesktop")) return RunDesktopPaste();
     if (has(L"--hooks")) return RunHooks((DWORD)_wtoi(val(L"--hooks").c_str()));
     if (!val(L"--stackof").empty() && argc > 3) { LogInit(false); return RunStackOf((DWORD)_wtoi(val(L"--stackof").c_str()), argv[argc - 1]); }
-    if (has(L"--btsearch")) { LogInit(false); UiInit(); BtFindNew([](std::vector<BtDev> v, bool done) { if (!done) return; for (auto& d : v) Log(L"bt search found: %s", d.name.c_str()); PostQuitMessage(0); }); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); Sleep(500); return 0; }   // dev: what Add device finds (in the log)
+    if (has(L"--btsearch")) { LogInit(false); UiInit(); BtFindNew([](std::vector<BtDev> v, bool done) { if (!done) return; for (auto& d : v) Log(L"bt search found: %s", d.name.c_str()); PostQuitMessage(0); }); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); Sleep(500); return 0; }   // dev: what Scan finds (in the log)
     if (has(L"--wallcolor")) { LogInit(false); CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); return WallpaperThemeId().empty() ? 1 : 0; }   // dev: which theme the wallpaper picks (in the log)
     if (has(L"--buildindex")) { LogInit(false); return FileIndexBuild(); }
     if (!val(L"--bugsend").empty()) { LogInit(false); return BugSendTest(val(L"--bugsend")); }   // dev: send one report through the real form code; exit 0 = Google took it

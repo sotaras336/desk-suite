@@ -34,9 +34,13 @@ public static class Pinned
             }
             catch (Exception ex) { LastError = ex.GetType().Name + ": " + ex.Message; }
             if (LastError.Length == 0) LastError = $"read {list.Count} in {sw.ElapsedMilliseconds}ms";
-            Application.Current?.Dispatcher.BeginInvoke(() => done(list));
+            Application.Current?.Dispatcher.BeginInvoke(() => done(Sorted(list, Settings.Load().QuickOrder)));
         });
     }
+
+    /// Your own order first; pins it does not list (new ones) after, in the shell's order.
+    internal static List<(string Name, string Path)> Sorted(List<(string Name, string Path)> l, List<string> order) =>
+        l.Select((x, i) => (x, i)).OrderBy(t => { int k = order.FindIndex(o => string.Equals(o, t.x.Path, StringComparison.OrdinalIgnoreCase)); return k < 0 ? int.MaxValue : k; }).ThenBy(t => t.i).Select(t => t.x).ToList();
 
     /// Pins or unpins a folder in Quick access (the same list File Explorer shows), then calls back on the UI thread.
     public static void SetPinned(string path, bool pin, Action done)

@@ -11,6 +11,7 @@ struct QuickPanel : Flyout {
     void OnClose() override;
     void OnSysChange() override;
     void OnOpen() override;
+    ws openPage;   // QuickOpenPage: build this detail page before the panel is shown, so it never shows the main page first
     // main page
     void Refresh();
     void BuildBrightness();

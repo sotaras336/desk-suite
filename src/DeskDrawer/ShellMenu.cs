@@ -161,7 +161,7 @@ public static class ShellMenu
     // so "Show more options" froze the window. It now runs on one long-lived STA thread; the first use also warms the extensions up.
     private static System.Windows.Threading.Dispatcher? _sta;
     private static readonly object _staLock = new();
-    private static System.Windows.Threading.Dispatcher Sta()
+    internal static System.Windows.Threading.Dispatcher Sta()
     {
         lock (_staLock)
         {

@@ -20,6 +20,12 @@ public sealed class Settings
     public int IconSize { get; set; } = 96;
     public string GroupBy { get; set; } = "";   // "", Name, Type, Date modified, Size
     public double Zoom { get; set; } = 1.0;
+    /// Sidebar entries the user unpinned (their tags: shell:ThisPC, bin:, net:...). They stay reachable from the address bar.
+    public List<string> HiddenSidebar { get; set; } = new();
+    /// The order of the pinned folders (Quick access) in the sidebar and on Home, by path; pins not listed (new ones) come after.
+    public List<string> QuickOrder { get; set; } = new();
+    /// The order of the sidebar's top-level entries (Home, Recent, Quick access, This PC...), by tag; entries not listed keep their own slot.
+    public List<string> SidebarOrder { get; set; } = new();
     public bool ShortcutsMade { get; set; }   public bool TakeOverDialogs { get; set; }   // other apps' Open / Save windows are answered by DeskDrawer's picker (off by default)
     /// Each folder's own view (sort, grouping, layout), like File Explorer remembers them. Keys are lower-case paths.
     public Dictionary<string, FolderView> Folders { get; set; } = new();

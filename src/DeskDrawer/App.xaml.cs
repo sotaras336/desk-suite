@@ -84,7 +84,7 @@ public partial class App : Application
         if (!st.Gpu) System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;   // measured: 200 MB with the GPU, 115 MB without
         Theme.Load(ForcedTheme ?? SharedTheme.Read() ?? st.Theme);   // the suite's one theme first (DeskBar may have changed it)
         Theme.Apply();
-        if (SnapshotFile == null) try { DefaultApp.MigrateFromDexplorer(Environment.ProcessPath!); if (DefaultApp.IsOn) DefaultApp.AutoPlay(true, Environment.ProcessPath!); } catch { }   // the second: installs that switched folders on before AutoPlay was covered
+        if (SnapshotFile == null) try { DefaultApp.MigrateFromDexplorer(Environment.ProcessPath!); if (DefaultApp.IsOn) { DefaultApp.AutoPlay(true, Environment.ProcessPath!); if (string.Equals(Environment.ProcessPath, Setup.Exe, StringComparison.OrdinalIgnoreCase)) DefaultApp.Places(true, Environment.ProcessPath!); }   /* only the installed copy: a test build must not point the desktop icons at itself */ } catch { }   // the second: installs that switched folders on before AutoPlay was covered
         if (!st.ShortcutsMade && SnapshotFile == null) { Shortcuts.Make(); st.ShortcutsMade = true; st.Save(); }   // first run: a Start Menu and a Desktop entry, so it is one click away
         bool test = SnapshotFile != null;
         if (!test && !newWindow && !Background && Instance.HandOff(StartPaths)) { Shutdown(0); return; }   // already open: the folder becomes a tab there

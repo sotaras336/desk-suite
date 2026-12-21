@@ -121,6 +121,26 @@ public static partial class SelfTest
                 Check("More options: an entry picked by name runs (Create shortcut)", Directory.GetFiles(Path.GetDirectoryName(f1)!, "*.lnk").Length == before + 1, $"(entry found {shortcut != null}, file there {File.Exists(f1)}, id {shortcut?.Id})");
             }
 
+            {   // Open with: the app list comes from Windows' own handler list, and the window is built from it
+                var swOw = System.Diagnostics.Stopwatch.StartNew(); var apps = OpenWithApps.EnumerateAsync(".txt").Result; long owMs = swOw.ElapsedMilliseconds;
+                Check("Open with: apps for .txt are listed with names (and Notepad among them)", apps.Count > 0 && apps.All(a => a.Ui.Length > 0) && apps.Any(a => a.Ui.Contains("Notepad", StringComparison.OrdinalIgnoreCase)), $"({apps.Count} apps, {apps.Count(a => a.Recommended)} recommended, {apps.Count(a => a.Icon != null)} icons, first list {owMs} ms: " + string.Join(", ", apps.Take(6).Select(a => a.Ui)) + ")");
+                Check("Open with: recommended apps come first", apps.SkipWhile(a => a.Recommended).All(a => !a.Recommended));
+                Check("Open with: a type with no extension lists nothing, a made-up one has no app", OpenWithApps.EnumerateAsync("").Result.Count == 0 && !OpenWithApps.HasApp(Path.Combine(Path.GetTempPath(), "x.zzqq9")) && OpenWithApps.HasApp(Path.Combine(Path.GetTempPath(), "x.txt")));
+                var swOw2 = System.Diagnostics.Stopwatch.StartNew(); var warm = OpenWithApps.EnumerateAsync(".txt").Result; long owMs2 = swOw2.ElapsedMilliseconds;
+                Check("Open with: once asked for ahead (menu open), the list is there at once", owMs2 < 20, $"({owMs2} ms; {OpenWithApps.Trace})");
+                var swWin = System.Diagnostics.Stopwatch.StartNew(); var owWin = new OpenWithWindow(Path.Combine(Path.GetTempPath(), "x.txt"), warm, _ => { }); long winMs = swWin.ElapsedMilliseconds;
+                {   // the app search
+                    var names = new[] { "Visual Studio Code", "Notepad", "Code Blocks", "Barcode" };
+                    var r1 = OpenWithApps.Rank(names, x => x, "code"); var r2 = OpenWithApps.Rank(names, x => x, "studio CODE");
+                    Check("Open with search: name start, then word start, then anywhere; every word must match; empty finds nothing", r1.SequenceEqual(new[] { "Code Blocks", "Visual Studio Code", "Barcode" }) && r2.SequenceEqual(new[] { "Visual Studio Code" }) && OpenWithApps.Rank(names, x => x, "  ").Count == 0);
+                    var swIx = System.Diagnostics.Stopwatch.StartNew(); var ix = OpenWithApps.IndexAsync().Result; long ixMs = swIx.ElapsedMilliseconds;
+                    Check("Open with search: every installed app is indexed (Start menu + App Paths), no uninstallers", ix.Count > 20 && ix.All(a => File.Exists(a.Exe) && a.Name.Length > 0 && !a.Name.Contains("uninstall", StringComparison.OrdinalIgnoreCase)) && ix.Select(a => a.Exe).Distinct(StringComparer.OrdinalIgnoreCase).Count() == ix.Count, $"({ix.Count} apps in {ixMs} ms, e.g. {string.Join(", ", ix.Take(5).Select(a => a.Name))})");
+                    owWin.SetIndex(ix); owWin.SetQuery("zzqqxx9"); int none = owWin.RowCount; owWin.SetQuery(""); int all = owWin.RowCount;
+                    Check("Open with search: a query with no match leaves only 'look for another app'; clearing it brings the list back", none == 1 && all == warm.Count + 1, $"({none}, {all})");
+                    owWin.SetQuery(ix.Count > 0 ? ix[0].Name : "a"); Check("Open with search: typing an installed app's name finds it", owWin.RowCount >= 2, $"({owWin.RowCount} rows for '{(ix.Count > 0 ? ix[0].Name : "a")}')"); owWin.SetQuery("");
+                }
+                Check("Open with: the window builds with a row per app plus 'look for another app', quickly", owWin.RowCount == warm.Count + 1 && winMs < 100, $"({winMs} ms)");
+            }
             Check("submenus: the preferred side when both fit, else the side with room", !MainWindow.SubmenuGoesRight(900, 900, 600, false) && MainWindow.SubmenuGoesRight(100, 1500, 600, false) && !MainWindow.SubmenuGoesRight(1500, 100, 600, true) && MainWindow.SubmenuGoesRight(200, 300, 600, false));
             Check("More options: OneDrive entries only inside a OneDrive folder", Environment.GetEnvironmentVariable("OneDrive") is not { Length: > 0 } od || MainWindow.InOneDrive(Path.Combine(od, "x.txt")) && !MainWindow.InOneDrive(od + "x.txt") && !MainWindow.InOneDrive(f1));
             var kinds = ShellNew.ReadNow();
@@ -240,6 +260,7 @@ public static partial class SelfTest
         DialogSafety((n, ok, x) => Check(n, ok, x));   // SelfTest.Guard.cs
         DialogStyler((n, ok, x) => Check(n, ok, x));   // SelfTest.Styler.cs
         PickFolderMode((n, ok, x) => Check(n, ok, x));
+        PlacesChecks((n, ok, x) => Check(n, ok, x));   // SelfTest.Places.cs
         {   // a broken settings file: kept aside as .unreadable, the copy from the save before is used; a file held open by another program is waited for, never written over
             string d = Path.Combine(Path.GetTempPath(), "dd-settings-test-" + Environment.ProcessId); Directory.CreateDirectory(d); string f = Path.Combine(d, "settings.json");
             try

@@ -189,5 +189,4 @@ public static class ShellOps
         i.cbSize = Marshal.SizeOf(i); ShellExecuteEx(ref i);
     }
 
-    public static void OpenWith(string path) => System.Diagnostics.Process.Start("rundll32.exe", $"shell32.dll,OpenAs_RunDLL {path}");
 }

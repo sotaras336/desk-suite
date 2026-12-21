@@ -26,6 +26,9 @@ public partial class MainWindow
                 int n = DriveTiles(c, icons);
                 Status.Text = n == 1 ? "1 drive" : $"{n} drives";
                 break;
+            case Places.LibrariesTag:
+                LibraryCards(c, icons); Status.Text = "Libraries";
+                break;
             case RecentTag:
                 PageTitle(c, "Recent", "Files you opened lately, newest first");
                 RecentSection(c, 150, title: false);

@@ -40,9 +40,10 @@ public partial class MainWindow
     /// Right-click on the sidebar: the same useful things as on a folder in the list, plus pin / unpin.
     private void Tree_RightUp(object s, MouseButtonEventArgs e)
     {
-        if (TreeItemOf(e.OriginalSource) is not { Tag: string path } || path == Placeholder) return;
         _menuScreen = PointToScreen(e.GetPosition(this));
+        if (TreeItemOf(e.OriginalSource) is not { Tag: string path } top || path == Placeholder) { var bm = new ContextMenu(); AddSidebarItems(bm.Items, null); bm.IsOpen = true; e.Handled = true; return; }   // empty space: which entries show
         var m = new ContextMenu();
+        if (Tree.Items.Contains(top)) { m.Items.Add(MI("Unpin from sidebar", "", () => SetSidebar(path, false))); m.Items.Add(new Separator()); }
         m.Items.Add(MI("Open", "", () => Navigate(path), bold: true));
         m.Items.Add(MI("Open in new tab", "", () => NewTab(path)));
         m.Items.Add(MI("Open in new window", "", () => OpenNewWindow(path)));
@@ -59,6 +60,7 @@ public partial class MainWindow
             m.Items.Add(new Separator());
             m.Items.Add(MoreMenu(new List<string> { path }));
         }
+        m.Items.Add(new Separator()); AddSidebarItems(m.Items, null);
         m.IsOpen = true; e.Handled = true;
     }
 

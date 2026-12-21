@@ -18,6 +18,7 @@ public partial class MainWindow
     private void ShowBackgroundMenu()
     {
         if (Mtp.Is(_tab.Current)) { PhoneMenu(null); return; }
+        if (Places.Is(_tab.Current)) { PlacesMenu(null); return; }
         if (IsVirtual(_tab.Current) || _tab.Current is not { } dir) return;
         var m = new ContextMenu(); _lastMenu = m; var it = m.Items;
         var view = MI("View", "", () => { }); AddViewModeItems(view.Items); it.Add(view);

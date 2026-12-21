@@ -25,7 +25,7 @@ struct ClockPanel : Flyout {
         time = MkLabel(row, L"", FDisp(40, 600)); secs = MkLabel(row, L"", FDisp(22), Col(K::Accent)); secs->margin = Thick(4, 0, 0, 7); secs->va = Al::End;
         ampm = MkLabel(row, L"", FText(15), Col(K::White, K::Dim)); ampm->margin = Thick(8, 0, 0, 9); ampm->va = Al::End;
         date = MkLabel(left, L"", FText(13), Col(K::White, K::Dim));
-        auto* bell = IconBtn(top, 0xEA8F, 36, 15, [] { Launch(L"ms-actioncenter:"); }); bell->va = Al::Start; bell->ha = Al::End;
+        auto* bell = IconBtn(top, 0xEA8F, 36, 15, [] { if (S.notifCentre) { ClosePanels(); TogglePanel(Panel::Notif, nullptr); } else Launch(L"ms-actioncenter:"); }); bell->va = Al::Start; bell->ha = Al::End;
         Divider(root);
         auto* nav = MkBox(root, Lay::H); nav->margin = Thick(20, 10, 12, 0); nav->gap = 2;
         month = MkLabel(nav, L"", FText(13, 600)); month->star = 1; month->va = Al::Center; month->hit = true;

@@ -295,17 +295,18 @@ wchar_t BtGlyph(const ws& name) {
     return 0xE702;
 }
 struct BtPage : PageBase {
-    View* content; std::vector<BtDev> devs, found; bool searching = false, searched = false; ws selected; std::map<ws, ws> status; Toggle* tg = nullptr; int step = 0; bool dots = false;
+    View* content; std::vector<BtDev> devs, found; bool searching = false, searched = false; ws selected; std::map<ws, ws> status; Toggle* tg = nullptr; int step = 0; bool dots = false; View* scan = nullptr;
     ws Show(const ws& s) { return !s.empty() && s.back() == L'…' ? Dots(s.substr(0, s.size() - 1).c_str(), step) : s; }   // "Connecting…" animates its dots
     void EnsureDots() {   // while anything is connecting, redraw the status text every 400 ms
         if (dots) return; dots = true; GUARD auto id = std::make_shared<UINT_PTR>(0);
         *id = UiTimer(400, [this, w_, id] { if (w_.expired()) { UiKillTimer(*id); return; } if (status.empty()) { UiKillTimer(*id); dots = false; return; } step++; Render(devs); });
     }
     BtPage(QuickPanel* p) : PageBase(p) {
-        PageHeader(this, L"Bluetooth", [p] { p->Back(); }, &tg); tg->Set(NetSnap().btOn);
+        auto* h = PageHeader(this, L"Bluetooth", [p] { p->Back(); }); h->gap = 10;   // Scan sits up here: under the list it was a scroll away
+        scan = MiniPill(h, L"Scan", 0xE721, true, [this] { Search(); }); scan->va = Al::Center; tg = h->Add(new Toggle()); tg->va = Al::Center; tg->Set(NetSnap().btOn);
         GUARD tg->onChange = [this, w_](bool on) { NetSetBt(on); UiOnce(on ? 1200 : 200, [this, w_] { IFALIVE Load(); }); };
         content = MkBox(this, Lay::V);
-        auto* f = Footer(this); MiniPill(f, L"Add device", 0xE710, true, [this] { Search(); }); MiniPill(f, L"Bluetooth settings", 0xE713, false, [] { CloseAnd(L"ms-settings:bluetooth"); });
+        auto* f = Footer(this); MiniPill(f, L"Bluetooth settings", 0xE713, false, [] { CloseAnd(L"ms-settings:bluetooth"); });
         MiniPill(f, L"Refresh", 0xE72C, false, [this] { Load(true); });
         Load();
         {   // the page keeps itself current: DeskBar is told when a device connects or drops (netsvc.cpp), this shows it within two seconds
@@ -320,7 +321,7 @@ struct BtPage : PageBase {
         }
     }
     void Load(bool asked = false) {
-        content->Clear(); if (!NetSnap().btOn) { Empty(content, 0xE702, L"Bluetooth is off", L"Turn it on to use your pen, earbuds and other devices."); q->Relayout(); return; }
+        content->Clear(); scan->visible = NetSnap().btOn; if (!NetSnap().btOn) { Empty(content, 0xE702, L"Bluetooth is off", L"Turn it on to use your pen, earbuds and other devices."); q->Relayout(); return; }
         auto cached = BtCached(); GUARD
         if (!cached.empty() && !asked) Render(cached); else { SectionLabel(content, asked ? L"Searching…" : L"Connected"); Skeleton(content, 2); }   // Refresh: the placeholder rows show that the press was taken
         BtDevices([this, w_](std::vector<BtDev> v) { IFALIVE Render(v); });
@@ -353,7 +354,7 @@ struct BtPage : PageBase {
             Poll(id, false, 10);
         });
     }
-    // Add device: the search runs right here (it used to hand off to Windows' "Add a device" window, which did not always come up)
+    // Scan: the search runs right here (it used to hand off to Windows' "Add a device" window, which did not always come up)
     void Search() {
         if (searching || !NetSnap().btOn) return; searching = true; searched = true; found.clear(); Render(devs); GUARD
         BtFindNew([this, w_](std::vector<BtDev> v, bool done) { IFALIVE if (done) searching = false; found = v; if (status.empty() || done) Render(devs); });
@@ -380,7 +381,7 @@ struct BtPage : PageBase {
         SectionLabel(content, searching ? L"Searching for new devices…" : L"New devices");
         if (searching && found.empty()) { Skeleton(content, 2); return; }
         if (searching) { auto* sw = new Sweep(); content->Add(sw); sw->margin = Thick(4, 0, 4, 10); }   // still looking: more can turn up
-        if (found.empty()) { auto* l = MkLabel(content, L"Nothing found. Put the device in pairing mode and press Add device again.", FText(12), Col(K::White, K::Dim)); l->wrap = true; l->margin = Thick(4, 0, 0, 12); return; }
+        if (found.empty()) { auto* l = MkLabel(content, L"Nothing found. Put the device in pairing mode and press Scan again.", FText(12), Col(K::White, K::Dim)); l->wrap = true; l->margin = Thick(4, 0, 0, 12); return; }
         for (auto& d : found) {
             BtDev dev = d; auto it = status.find(d.id); bool busy = it != status.end();
             auto* c = ClickCard(content, [this, dev] { Pair(dev); }); auto* row = MkBox(c, Lay::H); row->gap = 12;
@@ -390,7 +391,7 @@ struct BtPage : PageBase {
         }
     }
     void Render(const std::vector<BtDev>& v) {
-        devs = v; content->Clear(); RenderFound();
+        devs = v; content->Clear();
         SectionLabel(content, L"Connected");
         std::vector<BtDev> conn, paired; for (auto& d : v) (d.connected ? conn : paired).push_back(d);
         if (conn.empty()) { auto* l = MkLabel(content, L"Nothing connected right now", FText(12), Col(K::White, K::Dim)); l->margin = Thick(4, 0, 0, 12); }
@@ -409,6 +410,7 @@ struct BtPage : PageBase {
                 }
             }
         }
+        RenderFound();   // nearby devices: between what is connected and what is paired
         if (!paired.empty()) {
             SectionLabel(content, L"Paired");
             for (auto& d : paired) {

@@ -312,20 +312,26 @@ static const struct { const wchar_t *name, *uri, *kw; } kSettings[] = {
     {L"Disk Cleanup", L"cleanmgr", L"free space temporary files"}, {L"Command Prompt", L"cmd", L"terminal cmd"}, {L"Windows PowerShell", L"powershell", L"terminal shell"}, {L"Remote Desktop Connection", L"mstsc", L"rdp"},
     {L"System Information", L"msinfo32", L"specs hardware"}, {L"Character Map", L"charmap", L"symbols"}, {L"Magnifier", L"magnify", L"zoom screen"}, {L"On-Screen Keyboard", L"osk", L"touch keyboard"},
     {L"Settings", L"ms-settings:", L"control panel preferences"}, {L"Display", L"ms-settings:display", L"screen resolution scale brightness monitor hdr night"}, {L"Night light", L"ms-settings:nightlight", L"blue light warm"},
-    {L"Sound", L"ms-settings:sound", L"audio volume speakers microphone output input"}, {L"Volume mixer", L"ms-settings:apps-volume", L"app volume audio"}, {L"Notifications", L"ms-settings:notifications", L"alerts do not disturb focus"},
+    {L"Notifications", L"ms-settings:notifications", L"alerts do not disturb focus"},
     {L"Focus", L"ms-settings:quiethours", L"do not disturb quiet"}, {L"Power & battery", L"ms-settings:powersleep", L"battery sleep energy saver power mode"}, {L"Energy saver", L"ms-settings:batterysaver", L"battery saver"},
     {L"Storage", L"ms-settings:storagesense", L"disk space cleanup"}, {L"Multitasking", L"ms-settings:multitasking", L"snap windows alt tab desktops"}, {L"Clipboard", L"ms-settings:clipboard", L"copy paste history"},
-    {L"About this PC", L"ms-settings:about", L"system info specs rename pc device name"}, {L"Bluetooth & devices", L"ms-settings:bluetooth", L"pair headphones mouse keyboard"}, {L"Printers & scanners", L"ms-settings:printers", L"print"},
+    {L"About this PC", L"ms-settings:about", L"system info specs rename pc device name"}, {L"Printers & scanners", L"ms-settings:printers", L"print"},
     {L"Mouse", L"ms-settings:mousetouchpad", L"pointer speed scroll"}, {L"Touchpad", L"ms-settings:devices-touchpad", L"gestures trackpad"}, {L"Pen & Windows Ink", L"ms-settings:pen", L"stylus surface pen"}, {L"Cameras", L"ms-settings:camera", L"webcam studio effects"},
-    {L"Wi-Fi", L"ms-settings:network-wifi", L"wireless internet network"}, {L"Network & internet", L"ms-settings:network", L"ethernet internet proxy"}, {L"VPN", L"ms-settings:network-vpn", L"vpn"},
-    {L"Mobile hotspot", L"ms-settings:network-mobilehotspot", L"tethering share internet"}, {L"Airplane mode", L"ms-settings:network-airplanemode", L"flight"}, {L"Personalization", L"ms-settings:personalization", L"theme"},
-    {L"Background", L"ms-settings:personalization-background", L"wallpaper"}, {L"Colors", L"ms-settings:colors", L"accent dark mode light mode transparency"}, {L"Themes", L"ms-settings:themes", L"theme"}, {L"Lock screen", L"ms-settings:lockscreen", L"lock"},
-    {L"Fonts", L"ms-settings:fonts", L"font"}, {L"Taskbar", L"ms-settings:taskbar", L"tray"}, {L"Installed apps", L"ms-settings:appsfeatures", L"uninstall programs remove"}, {L"Default apps", L"ms-settings:defaultapps", L"open with browser"},
+    {L"Network & internet", L"ms-settings:network", L"ethernet internet proxy"}, {L"VPN", L"ms-settings:network-vpn", L"vpn"},
+    {L"Mobile hotspot", L"ms-settings:network-mobilehotspot", L"tethering share internet"}, {L"Airplane mode", L"ms-settings:network-airplanemode", L"flight"},     {L"Background", L"ms-settings:personalization-background", L"wallpaper"}, {L"Lock screen", L"ms-settings:lockscreen", L"lock"},
+    {L"Fonts", L"ms-settings:fonts", L"font"}, {L"Installed apps", L"ms-settings:appsfeatures", L"uninstall programs remove"}, {L"Default apps", L"ms-settings:defaultapps", L"open with browser"},
     {L"Startup apps", L"ms-settings:startupapps", L"startup boot"}, {L"Your info", L"ms-settings:yourinfo", L"account profile picture"}, {L"Sign-in options", L"ms-settings:signinoptions", L"password pin windows hello fingerprint face"},
     {L"Date & time", L"ms-settings:dateandtime", L"clock timezone time zone"}, {L"Language & region", L"ms-settings:regionlanguage", L"keyboard input greek english"}, {L"Typing", L"ms-settings:typing", L"autocorrect touch keyboard"},
     {L"Gaming", L"ms-settings:gaming-gamebar", L"game bar xbox"}, {L"Game Mode", L"ms-settings:gaming-gamemode", L"performance"}, {L"Accessibility", L"ms-settings:easeofaccess", L"narrator magnifier"}, {L"Text size", L"ms-settings:easeofaccess-display", L"bigger font"},
     {L"Privacy & security", L"ms-settings:privacy", L"permissions"}, {L"Location", L"ms-settings:privacy-location", L"gps"}, {L"Windows Security", L"windowsdefender:", L"antivirus defender firewall virus"},
     {L"Windows Update", L"ms-settings:windowsupdate", L"updates upgrade"}, {L"Recovery", L"ms-settings:recovery", L"reset restore"}, {L"Graphics", L"ms-settings:display-advancedgraphics", L"gpu"}, {L"Advanced display", L"ms-settings:display-advanced", L"refresh rate hz"},
+};
+
+// Where Desk has its own page, Start opens that (Settings window page, or Quick Settings already on the page); the Windows entry for the same thing is gone from the list above.
+// Display / Night light stay Windows': Desk's Display page is brightness and refresh rate, not resolution, scale or night light.
+static const struct { const wchar_t *name, *target, *kw; } kDeskQuick[] = {
+    {L"Wi-Fi", L"desk:quick:wifi", L"wifi wireless internet network"}, {L"Bluetooth", L"desk:quick:bt", L"pair headphones mouse keyboard devices"},
+    {L"Sound", L"desk:quick:sound", L"audio volume speakers microphone output input volume mixer app volume"}, {L"Brightness and refresh rate", L"desk:quick:display", L"display screen monitor hz"},
 };
 
 // ======================================================= catalog of installed apps (shell:AppsFolder)
@@ -402,7 +408,7 @@ void CatalogWatch(std::function<void()> onUpdated) {
 
 // ======================================================= recent files
 ws FriendlyAppFor(const ws& ext) {
-    static std::map<ws, ws> cache; static std::mutex mu; std::lock_guard<std::mutex> l(mu);
+    static auto& cache = *new std::map<ws, ws>; static auto& mu = *new std::mutex; std::lock_guard<std::mutex> l(mu);   // never destroyed: a worker (Start's recents) can still be here while the process exits
     auto it = cache.find(ext); if (it != cache.end()) return it->second;
     wchar_t b[520]; DWORD n = 520; ws r = SUCCEEDED(AssocQueryStringW(0, ASSOCSTR_FRIENDLYAPPNAME, ext.c_str(), nullptr, b, &n)) ? ws(b) : (ext.size() > 1 ? ext.substr(1) : ext) + L" file";
     if (StartsI(r, L"Microsoft ") && r.size() > 10) r = r.substr(10);   // keep group names short: "Microsoft Word" -> "Word"
@@ -410,7 +416,7 @@ ws FriendlyAppFor(const ws& ext) {
     return cache[ext] = r;
 }
 ws ExecutableFor(const ws& ext) {
-    static std::map<ws, ws> cache; static std::mutex mu; { std::lock_guard<std::mutex> l(mu); auto it = cache.find(ext); if (it != cache.end()) return it->second; }
+    static auto& cache = *new std::map<ws, ws>; static auto& mu = *new std::mutex; { std::lock_guard<std::mutex> l(mu); auto it = cache.find(ext); if (it != cache.end()) return it->second; }
     wchar_t b[520]; DWORD n = 520; ws r = SUCCEEDED(AssocQueryStringW(0, ASSOCSTR_EXECUTABLE, ext.c_str(), nullptr, b, &n)) ? ws(b) : ws(); std::lock_guard<std::mutex> l(mu); return cache[ext] = r;
 }
 std::vector<RecentItem> RecentLoad(int max) {
@@ -432,7 +438,7 @@ std::vector<RecentItem> RecentLoad(int max) {
 }
 
 std::vector<RecentItem> RecentCached() {
-    static std::mutex mu; static std::vector<RecentItem> cache; static bool started = false; std::lock_guard<std::mutex> l(mu);
+    static auto& mu = *new std::mutex; static auto& cache = *new std::vector<RecentItem>; static bool started = false; std::lock_guard<std::mutex> l(mu);
     if (!started) {
         started = true;
         std::thread([] {
@@ -470,7 +476,15 @@ std::vector<Result> SearchLocal(const ws& query) {
       } }
     for (auto& st : kSettings) {
         double s = ScoreCached(st.name, toks); for (auto& k : Words(st.kw)) s = std::max(s, ScoreCached(k, toks) * 0.8);
-        if (s > 0) r.push_back({RKind::Setting, st.name, L"Settings", st.uri, s * 0.85});
+        if (s > 0) r.push_back({RKind::Setting, st.name, L"Windows settings", st.uri, s * 0.85});
+    }
+    for (auto& d : DeskSettingEntries()) {   // Desk's own: shown ahead of a Windows entry that matches equally
+        double s = ScoreCached(d.title, toks); for (auto& k : Words(d.words)) s = std::max(s, ScoreCached(k, toks) * 0.8);
+        if (s > 0) r.push_back({RKind::Setting, d.title, d.sub, d.target, s * 0.95});
+    }
+    for (auto& d : kDeskQuick) {
+        double s = ScoreCached(d.name, toks); for (auto& k : Words(d.kw)) s = std::max(s, ScoreCached(k, toks) * 0.8);
+        if (s > 0) r.push_back({RKind::Setting, d.name, L"Desk quick settings", d.target, s * 0.95});
     }
     for (auto& x : r) if (x.kind != RKind::Calc) x.score += HabitBoost(q, x.kind, x.target);
     std::stable_sort(r.begin(), r.end(), [](const Result& a, const Result& b) { return a.score > b.score; });

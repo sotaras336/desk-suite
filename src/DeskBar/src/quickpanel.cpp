@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "quick.h"
+#include "bar.h"
 
 // ---------------------------------------------------------------- tile
 namespace {
@@ -225,5 +226,17 @@ void QuickPanel::OnOpen() {
     d->tiles->ScrollTo(0, false);
     // the same size on every page: the main page sets the height
     pages->fh = NAN; Sz s = main->Measure({widthDip, INF}); pages->fh = ceilf(s.h);
+    if (!openPage.empty()) {   // still hidden here: the panel appears already on that page
+        ws pg = openPage; openPage.clear(); bool disp = pg == L"display";
+        ShowDetail(pg == L"wifi" ? MakeWifiPage(this) : pg == L"bt" ? MakeBtPage(this) : pg == L"display" ? MakeDisplayPage(this) : MakeSoundPage(this), disp);
+    }
+}
+void QuickOpenPage(const ws& pg, HMONITOR mon) {
+    auto* q = (QuickPanel*)Panel_(Panel::Quick); if (!q) return; double t0 = (double)GetTickCount64();
+    if (q->shown && !q->hiding) { q->ShowDetail(pg == L"wifi" ? MakeWifiPage(q) : pg == L"bt" ? MakeBtPage(q) : pg == L"display" ? MakeDisplayPage(q) : MakeSoundPage(q), pg == L"display"); return; }   // already open: swap the page
+    q->openPage = pg; Wnd* from = nullptr; for (auto* b : AllBars()) if (b->hwnd && MonitorFromWindow(b->hwnd, MONITOR_DEFAULTTONEAREST) == mon) { from = b; break; }
+    if (!from && !AllBars().empty()) from = AllBars()[0];
+    TogglePanel(Panel::Quick, from); q->openPage.clear();
+    Log(L"quick panel opened on %s page in %d ms (never showed the main page first)", pg.c_str(), (int)((double)GetTickCount64() - t0));
 }
 Flyout* MakeQuickPanel() { return new QuickPanel(); }

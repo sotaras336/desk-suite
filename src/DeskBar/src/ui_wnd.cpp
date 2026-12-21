@@ -1,7 +1,7 @@
 ﻿#include "pch.h"
 #include "ui.h"
 #include "flyout.h"
-void PreviewClose();   // app.h: the taskbar hover preview
+void PreviewClose(const wchar_t* why);   // app.h: the taskbar hover preview
 
 const wchar_t* kWndClass = L"DB3.Wnd";
 void (*g_onOpenSettings)(int) = nullptr;
@@ -320,7 +320,7 @@ LRESULT Wnd::Proc(UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED: if (press) { press->pressed = false; press = nullptr; capture = nullptr; Invalidate(); } return 0;
     case WM_RBUTTONDOWN: {   // a right-click on a taskbar button closes its hover preview right away, so the menu doesn't open on top of it
         float x = GET_X_LPARAM(l) / scale, y = GET_Y_LPARAM(l) / scale;
-        if (Up(HitTest(x, y), [](View* v) { return (bool)v->onRight; })) { PreviewClose(); TipHide(); }
+        if (Up(HitTest(x, y), [](View* v) { return (bool)v->onRight; })) { PreviewClose(L"close: right-press on a view"); TipHide(); }
         return 0;
     }
     case WM_RBUTTONUP: {
@@ -452,8 +452,8 @@ void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float, unsigned h
         if (down && !w.downSeen && !PtInRect(&wr, p)) { MenuClose(); return; }
         w.downSeen = down;
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { MenuClose(); return; }
-        if (w.until) { if (Now() > w.until) MenuClose(); return; }
-        if (inside) w.outSince = 0; else if (!w.outSince) w.outSince = Now(); else if (Now() - w.outSince > 600) MenuClose();
+        if (w.until) { if (Now() > w.until) { MenuClose(); } return; }
+        if (inside) w.outSince = 0; else if (!w.outSince) w.outSince = Now(); else if (Now() - w.outSince > 600) { MenuClose(); }
     });
 }
 

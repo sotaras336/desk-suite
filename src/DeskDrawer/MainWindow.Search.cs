@@ -24,7 +24,7 @@ public partial class MainWindow
         if (e.Key == Key.Enter)
         {
             string q = Search.Text.Trim(); if (q.Length == 0 || _tab.Current is not { } cur) return;
-            string root = IsSearch(cur) ? SearchParts(cur).Root : IsPage(cur) ? ThisPcTag : cur;   // from Home, This PC, Recent...: everywhere
+            string root = IsSearch(cur) ? SearchParts(cur).Root : IsPage(cur) || Places.Is(cur) ? ThisPcTag : cur;   // from Home, This PC, Recent...: everywhere
             _tab.ForceLive = false; Navigate(SearchTag + root + "?" + q); List.Focus(); e.Handled = true;
         }
         else if (e.Key == Key.Escape) { Search.Text = ""; List.Focus(); e.Handled = true; }

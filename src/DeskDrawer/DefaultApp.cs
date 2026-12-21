@@ -42,8 +42,35 @@ public static class DefaultApp
         }
         if (on) { using var k = cu.CreateSubKey(WinE + @"\command"); k.SetValue("", $"\"{exe}\" shell:Home"); k.SetValue("DelegateExecute", ""); }
         else cu.DeleteSubKeyTree(WinE, false);
-        AutoPlay(on, exe);
+        AutoPlay(on, exe); Places(on, exe);
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);   // SHCNE_ASSOCCHANGED: tell the shell right away
+    }
+
+    /// The desktop icons This PC, Network and Recycle Bin (and Libraries) open with their own "open" action, which asks for File Explorer's window. Per-user, that action
+    /// is pointed at DeskDrawer's own page for each, so the double click starts DeskDrawer directly and no Explorer window ever shows (proved with a probe: Explorer runs the
+    /// HKCU command instead of opening its window). Off removes only the entries that name DeskDrawer.
+    internal static readonly (string Clsid, string Tag)[] PlaceIcons =
+    {
+        ("{645FF040-5081-101B-9F08-00AA002F954E}", "bin:"), ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:ThisPC"),
+        ("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "net:"), ("{031E4825-7B94-4DC3-B131-E946B44C8DD5}", "shell:Libraries"),
+    };
+    public static void Places(bool on, string exe, string classes = @"Software\Classes")
+    {
+        var cu = Registry.CurrentUser;
+        foreach (var (clsid, tag) in PlaceIcons)
+        {
+            string open = $@"{classes}\CLSID\{clsid}\shell\open";
+            if (on)
+            {
+                using (var old = cu.OpenSubKey(open + @"\command")) if (old?.GetValue("") is string o && o.Length > 0 && !o.Contains("DeskDrawer", StringComparison.OrdinalIgnoreCase) && !o.Contains("Dexplorer", StringComparison.OrdinalIgnoreCase)) continue;   // another program's: not taken over
+                using var k = cu.CreateSubKey(open + @"\command"); k.SetValue("", $"\"{exe}\" \"{tag}\""); k.SetValue("DelegateExecute", ""); }
+            else
+            {
+                using (var k = cu.OpenSubKey(open + @"\command")) if (k?.GetValue("") is not string c || !(c.Contains("DeskDrawer", StringComparison.OrdinalIgnoreCase) || c.Contains("Dexplorer", StringComparison.OrdinalIgnoreCase))) continue;   // not ours: leave it
+                cu.DeleteSubKeyTree(open, false);
+                foreach (var parent in new[] { $@"{classes}\CLSID\{clsid}\shell", $@"{classes}\CLSID\{clsid}" }) try { cu.DeleteSubKey(parent, false); } catch (InvalidOperationException) { break; }   // only while empty
+            }
+        }
     }
 
     /// A plugged-in disk is opened by AutoPlay, whose "Open folder" asks for Folder\open (File Explorer) and skips the Drive default above,

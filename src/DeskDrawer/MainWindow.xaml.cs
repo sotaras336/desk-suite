@@ -63,7 +63,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) => { if (App.SnapshotFile == null && App.UiTest == null && _pick == null) ScreenFit.Apply(this); };   // sized above from the MAIN screen: keep it inside the screen it actually opened on
         DpiChanged += (_, _) => ThumbsSoon();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
         MouseMove += (_, _) => MaxBtn.Tag = null;   // back in the client area: no longer over the (hit-test) maximise button
-        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(); };
+        List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); ShellNew.Preload(); ShellMenu.WarmUp(); _ = OpenWithApps.IndexAsync(); };
         Closing += (_, e) => { if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } };
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewMouseDown += (_, e) => { if (e.ChangedButton == MouseButton.XButton1) { GoBack(); e.Handled = true; } else if (e.ChangedButton == MouseButton.XButton2) { GoForward(); e.Handled = true; } };   // the mouse's back / forward buttons
@@ -327,16 +327,16 @@ public partial class MainWindow : Window
     {
         ApplyFolderView();
         _binding = true;
-        if (!Address.IsKeyboardFocusWithin) Address.Text = _tab.Current ?? ""; BuildCrumbs();   /* not while you are typing in it: a refresh of the folder (files appearing) used to wipe what you typed */ ShowFolderColumn(InSearch); Search.Text = _tab.Filter; SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!Address.IsKeyboardFocusWithin) Address.Text = _tab.Current ?? ""; BuildCrumbs();   /* not while you are typing in it: a refresh of the folder (files appearing) used to wipe what you typed */ ShowFolderColumn(InSearch || InBin); Search.Text = _tab.Filter; SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         List.ItemsSource = _tab.View; _binding = false;
         UpdateNavButtons(); UpdateCommands();
         Title = _tab.Title + " - DeskDrawer";
         Message.Visibility = Visibility.Collapsed;
-        if (_tab.Loading) Status.Text = "Loading…";
+        if (_tab.Loading) Status.Text = Places.IsNet(_tab.Current) ? "Looking on the network… Windows can take up to 30 seconds" : "Loading…";
         else
         {
             if (_tab.Error != null) { Message.Text = _tab.Error; Message.Visibility = Visibility.Visible; }
-            else if (_tab.Entries is { Count: 0 }) { Message.Text = "This folder is empty"; Message.Visibility = Visibility.Visible; }
+            else if (_tab.Entries is { Count: 0 }) { Message.Text = Places.EmptyText(_tab.Current) ?? "This folder is empty"; Message.Visibility = Visibility.Visible; }
             UpdateStatus();
         }
         SelectionStatus.Text = ""; PreviewSoon();
@@ -372,7 +372,7 @@ public partial class MainWindow : Window
     private const string QuickTag = "shell:QuickAccess", ThisPcTag = "shell:ThisPC", RecentTag = "shell:Recent";
     private static readonly Dictionary<string, (string Title, string Glyph)> Pages = new()
     {
-        [HomeTag] = ("Home", "\uE80F"), [QuickTag] = ("Quick access", "\uE734"), [ThisPcTag] = ("This PC", "\uE7F8"), [RecentTag] = ("Recent", "\uE81C"),
+        [HomeTag] = ("Home", "\uE80F"), [QuickTag] = ("Quick access", "\uE734"), [ThisPcTag] = ("This PC", "\uE7F8"), [RecentTag] = ("Recent", "\uE81C"), [Places.LibrariesTag] = ("Libraries", "\uE8F1"),
     };
     /// Home, Quick access, This PC, Recent: pages of cards instead of a file list.
     private static bool IsPage(string? p) => p != null && Pages.ContainsKey(p);
@@ -383,10 +383,12 @@ public partial class MainWindow : Window
     private static (string Root, string Query) SearchParts(string p) { int q = p.IndexOf('?'); return (p[SearchTag.Length..q], p[(q + 1)..]); }
     private bool InSearch => IsSearch(_tab.Current);
     /// Home and search results: not a real folder, so nothing can be pasted, created or dropped "here".
-    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p) || Mtp.Is(p);   // a phone is not a folder on disk either (its own code below handles paste and drop)
+    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p) || Mtp.Is(p) || Places.Is(p);   // a phone is not a folder on disk either (its own code below handles paste and drop)
 
     private void NavigateTab(TabState tab, string path, bool push)
     {
+        if (SidebarAlias(path) is { } alias) path = alias;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.TrimEnd('\\').IndexOf('\\', 2) < 0) path = Places.NetTag + path.TrimEnd('\\');   // \\NAME alone is a computer: its shares are listed, not opened as a folder
         if (!IsVirtual(path))
         {
             try { path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))); } catch { if (tab == _tab) FlashAddressError(); return; }
@@ -394,10 +396,10 @@ public partial class MainWindow : Window
         }
         if (push && tab.Current != null && !string.Equals(tab.Current, path, StringComparison.OrdinalIgnoreCase)) { tab.Back.Push(tab.Current); tab.Fwd.Clear(); }
         tab.Current = path; tab.Filter = ""; tab.Kind = ""; tab.View = null; tab.Entries = null; tab.IconsRequested = false;
-        tab.Title = IsPage(path) ? Pages[path].Title : IsSearch(path) ? "Search: " + SearchParts(path).Query : Mtp.Is(path) ? Mtp.Leaf(path) : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
+        tab.Title = IsPage(path) ? Pages[path].Title : Places.Is(path) ? Places.Title(path) : IsSearch(path) ? "Search: " + SearchParts(path).Query : Mtp.Is(path) ? Mtp.Leaf(path) : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
         string iconOf = IsSearch(path) ? SearchParts(path).Root : path;
-        tab.Glyph = IsPage(path) ? Pages[path].Glyph : "\uE8B7";
-        tab.Icon = null; if (!IsPage(path)) IconCache.PathIcon(iconOf, true, ic => { if (tab.Current == path) tab.Icon = ic; });
+        tab.Glyph = IsPage(path) ? Pages[path].Glyph : Places.Is(path) ? Places.Glyph(path) : "\uE8B7";
+        tab.Icon = null; if (!IsPage(path) && !Places.Is(path)) IconCache.PathIcon(iconOf, true, ic => { if (tab.Current == path) tab.Icon = ic; });
         LoadTab(tab);
         Shown(tab);
     }
@@ -405,12 +407,12 @@ public partial class MainWindow : Window
     private void UpdateNavButtons()
     {
         BackBtn.IsEnabled = _tab.Back.Count > 0; ForwardBtn.IsEnabled = _tab.Fwd.Count > 0;
-        UpBtn.IsEnabled = _tab.Current != null && (Mtp.Is(_tab.Current) || !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null);
+        UpBtn.IsEnabled = _tab.Current != null && (Mtp.Is(_tab.Current) || Places.Parent(_tab.Current) != null || !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null);
     }
 
     private void GoBack() { if (_tab.Back.Count == 0 || _tab.Current == null) return; _tab.Fwd.Push(_tab.Current); Navigate(_tab.Back.Pop(), push: false); }
     private void GoForward() { if (_tab.Fwd.Count == 0 || _tab.Current == null) return; _tab.Back.Push(_tab.Current); Navigate(_tab.Fwd.Pop(), push: false); }
-    private void GoUp() { if (Mtp.Is(_tab.Current)) { Navigate(Mtp.Parent(_tab.Current!) ?? ThisPcTag); return; } if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
+    private void GoUp() { if (Mtp.Is(_tab.Current)) { Navigate(Mtp.Parent(_tab.Current!) ?? ThisPcTag); return; } if (Places.Parent(_tab.Current) is { } up) { Navigate(up); return; } if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
 
     private void Back_Click(object s, RoutedEventArgs e) => GoBack();
     private void Forward_Click(object s, RoutedEventArgs e) => GoForward();
@@ -456,7 +458,7 @@ public partial class MainWindow : Window
         else if (ctrl && key == Key.V) Paste(PasteTarget());
         else if (key == Key.Delete) DeleteSelection(shift);
         else if (key == Key.F2) RenameSelection();
-        else if (key == Key.Space && !ctrl && !alt && !shift && Sel() is { Count: 1 } one) QuickLook.Toggle(this, one[0], StepSelection, OpenFile);   // a big look without opening it
+        else if (key == Key.Space && !ctrl && !alt && !shift && Sel() is { Count: 1 } one && !Places.Is(_tab.Current)) QuickLook.Toggle(this, one[0], StepSelection, OpenFile);   // a big look without opening it
         else if (ctrl && shift && key == Key.N) NewItem(folder: true);
         else if (alt && key == Key.Enter) ShowProperties();
         else done = false;
@@ -488,6 +490,17 @@ public partial class MainWindow : Window
             var (sroot, q) = SearchParts(p); string leaf = Path.GetFileName(sroot.TrimEnd('\\')), where = sroot == ThisPcTag ? "this PC" : leaf.Length > 0 ? leaf : sroot;
             var back = new Button { Content = "Search results for “" + q + "” in " + where, Style = (Style)FindResource("Crumb"), ToolTip = "Back to " + sroot };
             back.Click += (_, _) => Navigate(sroot); Crumbs.Children.Add(back); return;
+        }
+        if (Places.Is(p))   // Network > the computer, or the Recycle Bin
+        {
+            var crumbs = new List<(string Name, string Path)> { (Places.IsBin(p) ? "Recycle Bin" : "Network", Places.IsBin(p) ? Places.BinTag : Places.NetTag) };
+            if (Places.IsNet(p) && p != Places.NetTag) crumbs.Add((Places.Title(p), p));
+            foreach (var (name, path) in crumbs)
+            {
+                var b = new Button { Content = name, Style = (Style)FindResource("Crumb") }; b.Click += (_, _) => Navigate(path);
+                Crumbs.Children.Add(b); Crumbs.Children.Add(new Button { Content = "\uE76C", Style = (Style)FindResource("CrumbArrow"), IsHitTestVisible = false });
+            }
+            Crumbs.Children.Add(new Border { Width = 64, Background = Brushes.Transparent }); return;
         }
         if (Mtp.Is(p))   // This PC > the phone > its folders
         {
@@ -667,8 +680,8 @@ public partial class MainWindow : Window
     private void UpdateCommands()
     {
         if (_cut == null || _tab == null) return;
-        int n = List.SelectedItems.Count; bool items = !InHome, here = !IsVirtual(_tab.Current);   // search results are real files; Home's pins are better left alone
-        _cut.IsEnabled = _copy.IsEnabled = _share.IsEnabled = _delete.IsEnabled = n > 0 && items;
+        int n = List.SelectedItems.Count; bool items = !InHome && !Places.Is(_tab.Current), here = !IsVirtual(_tab.Current);   // search results are real files; Home's pins are better left alone
+        _cut.IsEnabled = _copy.IsEnabled = _share.IsEnabled = n > 0 && items; _delete.IsEnabled = n > 0 && (items || InBin);
         _rename.IsEnabled = n == 1 && items; _new.IsEnabled = here;
         _paste.IsEnabled = here && ShellOps.ReadClipboard() != null;
     }
@@ -811,6 +824,7 @@ public partial class MainWindow : Window
         if (path is RecentTag or ThisPcTag) { Done(new List<FileEntry>(), null); return; }   // these pages build their own content
         if (path == HomeTag || path == QuickTag) { Pinned.Read(pins => Done(pins.Select(p => new FileEntry(new DirectoryInfo(p.Path))).ToList(), null)); return; }
         if (IsSearch(path)) { RunSearch(tab, path, showHidden, cts, Done); return; }
+        if (Places.Is(path)) { LoadPlace(path, cts, Done); return; }   // the Recycle Bin and the Network (MainWindow.Places.cs)
         if (Mtp.Is(path))   // a phone: its own folder reader, and it may take a few seconds
         {
             Task.Run(() =>
@@ -865,6 +879,7 @@ public partial class MainWindow : Window
     /// Re-reads the open folder and keeps what was selected.
     private void ReloadActive()
     {
+        if (Places.IsNet(_tab?.Current)) Places.ForgetNetwork();
         if (_tab.Current == null || (_tab.Entries?.Any(x => x.IsRenaming) ?? false)) return;
         foreach (var x in List.SelectedItems.Cast<FileEntry>()) _tab.SelectAfterLoad.Add(x.FullPath);
         LoadTab(_tab);
@@ -1120,6 +1135,7 @@ public partial class MainWindow : Window
     private void OpenSelected(bool fromKey)
     {
         var sel = Sel(); if (sel.Count == 0) return;
+        if (InBin) { Flash("Restore it first to open it"); return; }
         if (sel[0].IsDir && _pick != null && _pickFolder && fromKey && sel.Count == 1) { PickDone(new List<string> { sel[0].FullPath }); return; }   // a folder picker: Enter on the selected folder chooses it (a double click still goes into it)
         if (sel[0].IsDir) { Navigate(sel[0].FullPath); return; }
         if (sel.Count == 1 && FolderBehind(sel[0].FullPath) is { } linked) { Navigate(linked); return; }   // a shortcut to a folder opens here, in the picker too
@@ -1155,6 +1171,7 @@ public partial class MainWindow : Window
         if (FolderBehind(path) is { } dir) { Navigate(dir); return; }
         if (Mtp.Is(path)) { OpenFromPhone(path); return; }
         if (_pick != null) { PickDone(new List<string> { path }); return; }   // picker: Home's recent files and Quick Look's Enter answer the dialog, they never start the file
+        if (!OpenWithApps.HasApp(path) && File.Exists(path)) { OpenWithWindow.Pick(this, path, Flash); return; }   // no app for this type: ours, not the Windows one that would come up
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
@@ -1171,7 +1188,7 @@ public partial class MainWindow : Window
 
     private void CopySelection(bool cut)
     {
-        var p = Sel().Select(x => x.FullPath).ToList(); if (p.Count == 0) return;
+        var p = Sel().Select(x => x.FullPath).ToList(); if (p.Count == 0 || Places.Is(_tab.Current)) return;   // the bin and the network list are not files to copy
         try { ShellOps.SetClipboard(p, cut); } catch (Exception) { Flash("Another program is using the clipboard. Try again"); return; }   // WPF already retried for a second
         UpdateCommands(); SyncCut(); Flash(p.Count == 1 ? (cut ? "1 item cut" : "1 item copied") : $"{p.Count} items {(cut ? "cut" : "copied")}");
     }
@@ -1179,7 +1196,7 @@ public partial class MainWindow : Window
     /// The full path of what is selected (or of the open folder) onto the clipboard, quoted like File Explorer's "Copy as path".
     private void CopyPaths()
     {
-        var p = Sel().Select(x => "\"" + x.FullPath + "\"").ToList(); if (p.Count == 0 && !IsVirtual(_tab.Current)) p.Add("\"" + _tab.Current + "\""); if (p.Count == 0) return;
+        var p = Sel().Select(x => "\"" + (Places.IsNet(x.FullPath) ? x.FullPath[Places.NetTag.Length..] : x.FullPath) + "\"").ToList(); if (InBin) return; if (p.Count == 0 && !IsVirtual(_tab.Current)) p.Add("\"" + _tab.Current + "\""); if (p.Count == 0) return;
         try { Clipboard.SetText(string.Join("\r\n", p)); Flash(p.Count == 1 ? "Path copied" : $"{p.Count} paths copied"); } catch { }
     }
 
@@ -1196,7 +1213,8 @@ public partial class MainWindow : Window
 
     private void DeleteSelection(bool permanent)
     {
-        var sel = Sel(); if (sel.Count == 0 || InHome) return;
+        var sel = Sel(); if (sel.Count == 0 || InHome || Places.IsNet(_tab.Current)) return;
+        if (InBin) permanent = true;   // the bin has nothing below it: Delete here is for good, and Windows asks first
         var p = sel.Select(x => x.FullPath).ToList(); var owner = Hwnd;
         string what = sel.Count == 1 ? "“" + sel[0].Name + "”" : $"{sel.Count:N0} items", dir = _tab.Current!;
         var next = NeighbourOf(sel);   // like File Explorer: the item after (or before) the deleted ones takes the selection, so Delete can be pressed again
@@ -1263,6 +1281,7 @@ public partial class MainWindow : Window
 
     private void ShowProperties()
     {
+        if (Places.Is(_tab.Current)) return;
         var sel = Sel(); string p = sel.Count > 0 ? sel[0].FullPath : _tab.Current!;
         ShellOps.Properties(p, Hwnd);
     }
@@ -1289,6 +1308,7 @@ public partial class MainWindow : Window
 
     private void BeginRename(FileEntry e)
     {
+        if (Places.Is(_tab.Current)) return;
         if (Mtp.Is(e.FullPath)) { Flash("Renaming on the phone isn't available yet"); return; }
         foreach (var x in _tab.Entries ?? new()) x.IsRenaming = false;
         _renameGroup = null; e.EditName = e.Name; e.IsRenaming = true;
@@ -1357,6 +1377,7 @@ public partial class MainWindow : Window
     {
         if (List.SelectedItems.Count == 0) { ShowBackgroundMenu(); return; }
         var sel = Sel(); if (Mtp.Is(_tab.Current)) { PhoneMenu(sel); return; }
+        if (Places.Is(_tab.Current)) { PlacesMenu(sel); return; }
         var m = new ContextMenu(); _lastMenu = m;
         var items = m.Items;
         if (sel.Count > 0)
@@ -1364,7 +1385,8 @@ public partial class MainWindow : Window
             items.Add(MI("Open", "", OpenSelected, "Enter", bold: true));
             if (sel.All(x => x.IsDir)) items.Add(MI(sel.Count == 1 ? "Open in new tab" : "Open each in a new tab", "", () => { foreach (var d in sel) { AddTab(d.FullPath); } }));
             if (sel.Count == 1 && sel[0].IsDir && _pick == null) items.Add(MI("Open on the other side", "", () => OpenOnOtherSide(sel[0].FullPath)));   // split view
-            if (sel.Count == 1 && !sel[0].IsDir) items.Add(MI("Open with…", "", () => ShellOps.OpenWith(sel[0].FullPath)));
+            if (sel.Count == 1 && !sel[0].IsDir) OpenWithApps.Warm(sel[0].FullPath);   // the app list is ready by the time "Open with" is clicked
+            if (sel.Count == 1 && !sel[0].IsDir) items.Add(MI("Open with…", "", () => OpenWithWindow.Pick(this, sel[0].FullPath, Flash)));
             items.Add(new Separator());
             items.Add(MI("Cut", "", () => CopySelection(true), "Ctrl+X"));
             items.Add(MI("Copy", "", () => CopySelection(false), "Ctrl+C"));
@@ -1406,7 +1428,9 @@ public partial class MainWindow : Window
                 if (e.Disabled || (trail.Length == 0 && OwnEntries.Contains(e.Text)) || into.OfType<MenuItem>().Any(x => Equals(x.Header, e.Text))) continue;
                 var names = trail.Append(e.Text).ToArray(); var mi = new MenuItem { Header = e.Text };
                 if (e.Icon != null) mi.Icon = new Image { Source = e.Icon, Width = 16, Height = 16, Stretch = Stretch.Uniform };
-                if (e.Children != null) { Fill(mi.Items, e.Children, names); KeepSide(mi); } else mi.Click += (_, _) => RunWindowsEntry(paths, names);
+                if (e.Children != null) { Fill(mi.Items, e.Children, names); KeepSide(mi); }
+                else if (names.Length == 2 && names[0] == "Open with" && paths.Count == 1 && File.Exists(paths[0]) && e.Text.StartsWith("Choose", StringComparison.OrdinalIgnoreCase)) mi.Click += (_, _) => OpenWithWindow.Pick(this, paths[0], Flash);   // Windows' own "Choose another app" dialog is replaced by ours
+                else mi.Click += (_, _) => RunWindowsEntry(paths, names);
                 into.Add(mi);
             }
         }
@@ -1527,7 +1551,7 @@ public partial class MainWindow : Window
             if (Math.Abs(q.X - _mqPress.X) >= SystemParameters.MinimumHorizontalDragDistance || Math.Abs(q.Y - _mqPress.Y) >= SystemParameters.MinimumVerticalDragDistance) { MarqueeBegin(); e.Handled = true; }
             return;
         }
-        if (e.LeftButton != MouseButtonState.Pressed || _dragItem == null) { return; }
+        if (e.LeftButton != MouseButtonState.Pressed || _dragItem == null || Places.Is(_tab.Current)) { return; }
         var p = e.GetPosition(null);
         if (Math.Abs(p.X - _dragStart.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(p.Y - _dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         if (!List.SelectedItems.Contains(_dragItem)) { List.SelectedItems.Clear(); List.SelectedItems.Add(_dragItem); }
@@ -1589,11 +1613,12 @@ public partial class MainWindow : Window
 
     private void Tree_DragOver(object s, DragEventArgs e)
     {
+        if (QuickDrag(e, false)) return;
         e.Effects = TreeItemOf(e.OriginalSource) is { Tag: string path } && path != Placeholder && Dropped(e.Data) is { Length: > 0 } src ? EffectFor(src, path, e.KeyStates) : DragDropEffects.None;
         e.Handled = true;
     }
 
-    private void Tree_Drop(object s, DragEventArgs e) { if (TreeItemOf(e.OriginalSource) is { Tag: string path } && path != Placeholder) DoDrop(e, path); e.Handled = true; }
+    private void Tree_Drop(object s, DragEventArgs e) { if (QuickDrag(e, true)) return; if (TreeItemOf(e.OriginalSource) is { Tag: string path } && path != Placeholder) DoDrop(e, path); e.Handled = true; }
 
     private void Tree_MouseDown(object s, MouseButtonEventArgs e)
     {
@@ -1691,7 +1716,7 @@ public partial class MainWindow : Window
 
         var pc = Node("This PC", ThisPcTag, "", false);
         _pc = pc; SyncTreeDrives();
-        pc.IsExpanded = true; Tree.Items.Add(pc);
+        pc.IsExpanded = true; Tree.Items.Add(pc); BuildPlacesTree();
         Task.Run(() => { try { return Mtp.Devices(); } catch { return new List<string>(); } }).ContinueWith(t => Dispatcher.BeginInvoke(() =>   // phones: no drive letter; found in the background, their folders open in the main view
         { foreach (var dev in t.Result) pc.Items.Add(Node(dev, Mtp.Tag + dev, "", lazy: false)); }));
     }
@@ -1736,16 +1761,18 @@ public partial class MainWindow : Window
 
     private void Tree_Selected(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is TreeViewItem { Tag: string path } && path != Placeholder) Navigate(path);
+        if (!_qMoving && e.NewValue is TreeViewItem { Tag: string path } && path != Placeholder) Navigate(path);
     }
 
     /// Clicking the item that is already selected goes back to it (Local Disk (C:), then into PerfLogs, then Local Disk (C:) again). The tree only reports a change of
     /// selection, so that click used to do nothing. Only a press that started on an item already selected counts: a new selection has already navigated on the press,
     /// and the expand arrow only expands.
     private TreeViewItem? _treeReclick;
-    private void Tree_LeftDown(object s, MouseButtonEventArgs e) => _treeReclick = OnTreeArrow(e.OriginalSource) ? null : TreeItemOf(e.OriginalSource) is { IsSelected: true } item ? item : null;
+    private void Tree_LeftDown(object s, MouseButtonEventArgs e) { if (!QuickDown(e)) _treeReclick = TreeReclickOf(e); }
+    private TreeViewItem? TreeReclickOf(MouseButtonEventArgs e) => OnTreeArrow(e.OriginalSource) ? null : TreeItemOf(e.OriginalSource) is { IsSelected: true } item ? item : null;
     private void Tree_LeftUp(object s, MouseButtonEventArgs e)
     {
+        if (QuickUp(e)) return;
         var item = _treeReclick; _treeReclick = null;
         if (item == null || TreeItemOf(e.OriginalSource) != item || !item.IsSelected || item.Tag is not string path || path == Placeholder) return;
         if (_tab.Current != null && string.Equals(_tab.Current.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;   // already there

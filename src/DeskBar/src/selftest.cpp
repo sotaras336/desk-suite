@@ -19,6 +19,16 @@ int RunSelfTest(const ws& outFile) {
     check(L"expand ~", ExpandPath(L"~") == KnownFolder(FOLDERID_Profile)); check(L"expand drive", ExpandPath(L"C:Users") == L"C:\\Users");
     check(L"run box shell:", !SearchLocal(L"shell:startup").empty() && SearchLocal(L"shell:startup")[0].kind == RKind::Run);
     check(L"resolve cmd", !ResolveCommand(L"notepad").empty());
+    {   // Desk's own Settings in Start's search: Desk's page first, Desk's quick page for Wi-Fi, Windows' entry kept (and labelled) where Desk has none
+        auto find = [](const ws& q, const ws& title) { for (auto& r : SearchLocal(q)) if (r.kind == RKind::Setting && r.title == title) return r; return Result{RKind::File, L"", L"", L"", 0, L""}; };
+        auto c = SearchLocal(L"colours"); check(L"search: colours -> Desk Colours page first", !c.empty() && c[0].kind == RKind::Setting && c[0].target == L"desk:page:3", c.empty() ? L"(none)" : c[0].target);
+        auto w = find(L"wifi", L"Wi-Fi"); check(L"search: wifi -> Desk Wi-Fi page", w.target == L"desk:quick:wifi" && w.subtitle == L"Desk quick settings", w.target);
+        int winWifi = 0; for (auto& r : SearchLocal(L"wifi")) if (r.kind == RKind::Setting && r.title == L"Wi-Fi") winWifi++; check(L"search: no second (Windows) Wi-Fi entry", winWifi == 1);
+        auto u = find(L"windows update", L"Windows Update"); check(L"search: windows update stays Windows'", u.target == L"ms-settings:windowsupdate" && u.subtitle == L"Windows settings", u.target);
+        auto t = find(L"taskbar", L"Taskbar"); check(L"search: taskbar -> Desk Taskbar page", t.target == L"desk:page:0", t.target);
+        auto f = find(L"clipboard history", L"Clipboard history"); check(L"search: a single Desk setting", f.target.rfind(L"desk:find:", 0) == 0 && f.subtitle == L"Desk settings \u00B7 Taskbar", f.subtitle);
+        bool ok = true; for (auto& e : DeskSettingEntries()) ok = ok && e.target.rfind(L"desk:", 0) == 0 && _wtoi(e.target.c_str() + 10) >= 0 && e.target.find(L':', 5) == 9; check(L"search: Desk targets parse", ok && DeskSettingEntries().size() > 40);
+    }
     {   // custom colour: softness and a fade toward a chosen colour (the 2026-11-24 request); the old 4-field id still reads the same
         ws keep = ThemeIdNow(); SetTheme(L"custom:200:100:80:90:50:30"); const ThemeDef& t = CurrentTheme();
         bool parsed = fabsf(t.softness - 0.5f) < 0.01f && fabsf(t.fadeHue - 30) < 0.01f && fabsf(t.sat - 0.8f) < 0.01f;
@@ -113,6 +123,7 @@ int RunSelfTest(const ws& outFile) {
     { Settings keep = S; S.taskbarPins = {L"a", L"b"}; S.edgeResistance = 3; S.launchCounts[L"x"] = 4; SaveSettingsNow(); S = Settings(); LoadSettings(); check(L"settings roundtrip", S.taskbarPins.size() == 2 && S.edgeResistance == 3 && S.launchCounts[L"x"] == 4); S = keep; SaveSettingsNow(); }   // write the real settings back: run against the real data folder, the test pins "a", "b" stayed in the file and replaced the user's pins at the next start
     check(L"measure text", MeasureText(L"Hello", FText(12)).w > 10);
     { ws d; bool ok = ClipSelfTest(d); check(L"clipboard history: list, pins, privacy, Win+V, panel", ok, d); }   // clipboard.cpp
+    { ws d; bool ok = NotifSelfTest(d); check(L"notifications centre: list, Win+N, panel", ok, d); }   // notifpanel.cpp
     { ws d; bool ok = AccSelfTest(d); check(L"accessibility: Tab reaches every button, each has a name, high contrast colours", ok, d); }   // ui_access.cpp
     {   // panels on short screens: a 1080p screen leaves ~806 dip at 125% and ~664 at 150% (Start's footer with the power button used to be cut off)
         std::unique_ptr<Flyout> st(MakeStartPanel());

@@ -47,12 +47,12 @@ internal static class Mtp
     internal static bool Is(string? p) => p != null && p.StartsWith(Tag, StringComparison.Ordinal);
     internal sealed record Item(string Name, bool IsDir, long Size, DateTime Modified);
 
-    private const uint Normal = 0x00000000, ParentRelativeEditing = 0x80031001, DesktopAbsoluteParsing = 0x80028000, Folder = 0x20000000, Stream = 0x00400000;
+    internal const uint Normal = 0x00000000, ParentRelativeEditing = 0x80031001, DesktopAbsoluteParsing = 0x80028000, Folder = 0x20000000, Stream = 0x00400000;
     private static readonly Guid BhidEnumItems = new("94F60519-2850-4924-AA5A-D15E84868039");
     private static readonly Guid ShellFolderLikePcFolder = new("20D04FE0-3AEA-1069-A2D8-08002B30309D");
-    private static PropKey Size = new() { Fmt = new("B725F130-47EF-101A-A5F1-02608C9EEBAC"), Pid = 12 }, Modified = new() { Fmt = new("B725F130-47EF-101A-A5F1-02608C9EEBAC"), Pid = 14 };
+    internal static PropKey Size = new() { Fmt = new("B725F130-47EF-101A-A5F1-02608C9EEBAC"), Pid = 12 }, Modified = new() { Fmt = new("B725F130-47EF-101A-A5F1-02608C9EEBAC"), Pid = 14 };
     private static PropKey Free = new() { Fmt = new("9B174B35-40FF-11D2-A27E-00C04FC30871"), Pid = 2 }, Capacity = new() { Fmt = new("9B174B35-40FF-11D2-A27E-00C04FC30871"), Pid = 3 };
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid iid, out IShellItem item);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] internal static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid iid, out IShellItem item);
 
     /// Runs on a fresh single-threaded-apartment thread (the shell wants one) and waits for it.
     internal static T Sta<T>(Func<T> f)
@@ -64,7 +64,7 @@ internal static class Mtp
         return r;
     }
 
-    private static IEnumerable<IShellItem> Children(IShellItem folder)
+    internal static IEnumerable<IShellItem> Children(IShellItem folder)
     {
         var bhid = BhidEnumItems; var riid = typeof(IEnumShellItems).GUID;
         if (folder.BindToHandler(IntPtr.Zero, ref bhid, ref riid, out var ppv) < 0 || ppv == IntPtr.Zero) yield break;
@@ -72,7 +72,7 @@ internal static class Mtp
         while (en.Next(1, out var item, out uint got) == 0 && got == 1) yield return item;
     }
 
-    private static IPropertyStore? Props(IShellItem i)
+    internal static IPropertyStore? Props(IShellItem i)
     {
         var iid = typeof(IPropertyStore).GUID; var bhid = new Guid("0384E1A4-1523-439C-A4C8-AB911052F586");   // BHID_PropertyStore
         if (i.BindToHandler(IntPtr.Zero, ref bhid, ref iid, out var ppv) < 0 || ppv == IntPtr.Zero) return null;
@@ -80,7 +80,7 @@ internal static class Mtp
     }
 
     /// A number the phone knows about an item (a size, a date as a Windows file time); false when it does not say.
-    private static bool Number(IPropertyStore ps, ref PropKey key, out long v)
+    internal static bool Number(IPropertyStore ps, ref PropKey key, out long v)
     {
         v = 0; if (ps.GetValue(ref key, out var pv) < 0) return false;
         if (pv.Vt is 20 or 21 or 64) { v = pv.Value; return true; }   // VT_I8, VT_UI8, VT_FILETIME
@@ -88,7 +88,7 @@ internal static class Mtp
         return false;
     }
 
-    private static string NameOf(IShellItem i, uint kind) => i.GetDisplayName(kind, out var n) >= 0 ? n : "";
+    internal static string NameOf(IShellItem i, uint kind) => i.GetDisplayName(kind, out var n) >= 0 ? n : "";
 
     private static IShellItem? ThisPc()
     {
@@ -170,6 +170,7 @@ internal static class Mtp
     {
         IShellItem? item;
         if (Is(path)) { item = Resolve(path); hr = item == null ? unchecked((int)0x80070002) : 0; return item; }
+        if (Places.IsBinItem(path)) { item = Places.BinItem(path); hr = item == null ? unchecked((int)0x80070002) : 0; return item; }   // a Recycle Bin item: found in the bin itself, not as the hidden file it is on disk
         var iid = typeof(IShellItem).GUID; hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item); return hr >= 0 ? item : null;
     }
 }

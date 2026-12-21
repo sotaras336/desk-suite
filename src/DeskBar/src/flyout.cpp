@@ -82,11 +82,11 @@ void Flyout::Close(bool instant) {
 }
 
 // ---------- registry ----------
-static std::unique_ptr<Flyout> g_fly[4];
+static std::unique_ptr<Flyout> g_fly[5];
 Flyout* Panel_(Panel p) {
-    int i = (int)p - 1; if (i < 0 || i > 3) return nullptr;
+    int i = (int)p - 1; if (i < 0 || i > 4) return nullptr;
     if (!g_fly[i]) {
-        g_fly[i].reset(p == Panel::Start ? MakeStartPanel() : p == Panel::Quick ? MakeQuickPanel() : p == Panel::Clip ? MakeClipPanel() : MakeClockPanel());   // Clip: built the first time it opens, never prewarmed
+        g_fly[i].reset(p == Panel::Start ? MakeStartPanel() : p == Panel::Quick ? MakeQuickPanel() : p == Panel::Clip ? MakeClipPanel() : p == Panel::Notif ? MakeNotifPanel() : MakeClockPanel());   // Clip: built the first time it opens, never prewarmed
         g_fly[i]->Build();
     }
     return g_fly[i].get();
@@ -98,7 +98,7 @@ void PrewarmPanels() {   // built at idle after start-up so the first open is in
 }
 void PanelsSysChanged() { for (auto& f : g_fly) if (f && f->shown) f->OnSysChange(); }
 HMONITOR RecentPanelScreen() { for (auto& f : g_fly) if (f && f->mon && (f->shown || Now() - f->closedAt < 1500)) return f->mon; return nullptr; }   // Start closes as you pick an app: still counts for a moment
-Panel OpenPanel() { for (int i = 0; i < 4; i++) if (g_fly[i] && g_fly[i]->shown && !g_fly[i]->hiding) return (Panel)(i + 1); return Panel::None; }
+Panel OpenPanel() { for (int i = 0; i < 5; i++) if (g_fly[i] && g_fly[i]->shown && !g_fly[i]->hiding) return (Panel)(i + 1); return Panel::None; }
 void ClosePanels() { for (auto& f : g_fly) if (f) f->Close(); }
 void TogglePanel(Panel p, Wnd* from, const char* page) {
     Flyout* f = Panel_(p); if (!f) return; (void)page;
@@ -107,7 +107,7 @@ void TogglePanel(Panel p, Wnd* from, const char* page) {
     for (auto& o : g_fly) if (o && o.get() != f) o->Close();
     PreviewClose();
     HMONITOR m = nullptr;
-    if ((p == Panel::Start || (p == Panel::Clip && !from)) && !g_dev) {   // opened by a key or a gesture (not from a bar's own button): on the screen the mouse is on
+    if ((p == Panel::Start || ((p == Panel::Clip || p == Panel::Notif) && !from)) && !g_dev) {   // opened by a key or a gesture (not from a bar's own button): on the screen the mouse is on
         // It used to follow the focused window first, so with the mouse on one screen and the last-used window on another, the Windows key opened Start on the screen
         // you were not looking at (sot, 6 Dec). The pointer is where you are looking; the log line names both so a miss can be seen.
         POINT c; GetCursorPos(&c); m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);

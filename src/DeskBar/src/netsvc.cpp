@@ -389,7 +389,11 @@ void BtPair(const ws& id, std::function<void(int)> cb) {
         try {
             using namespace winrt::Windows::Devices::Enumeration;
             auto di = DeviceInformation::CreateFromIdAsync(id).get();
-            auto res = di.Pairing().PairAsync().get(); auto s = res.Status();
+            auto s = di.Pairing().PairAsync().get().Status();
+            if (s == DevicePairingResultStatus::Failed) {   // the simple call fails for a desktop app when the device needs a confirmation: ask again and confirm it ourselves
+                auto c = di.Pairing().Custom(); auto tok = c.PairingRequested([](auto&&, DevicePairingRequestedEventArgs const& a) { a.Accept(); });
+                s = c.PairAsync(DevicePairingKinds::ConfirmOnly).get().Status(); c.PairingRequested(tok);
+            }
             r = s == DevicePairingResultStatus::Paired || s == DevicePairingResultStatus::AlreadyPaired ? 0 : s == DevicePairingResultStatus::PairingCanceled || s == DevicePairingResultStatus::RejectedByHandler ? 1 : 2;
             Log(L"bt pair: status %d", (int)s);
         } catch (hresult_error const& e) { Log(L"bt pair: %s", e.message().c_str()); }

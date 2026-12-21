@@ -27,7 +27,8 @@ public sealed class FileEntry : INotifyPropertyChanged
     /// A folder's size arrives later from FolderSizes (it has to add up everything inside).
     public void SetFolderSize(long bytes) { _size = bytes; _sizeText = FormatSize(bytes); Raise(nameof(Size)); Raise(nameof(SizeText)); }
     public string Ext { get; }
-    public string Folder => Path.GetDirectoryName(FullPath) ?? "";   // the Folder column of search results
+    public string? Origin { get; init; }   // the Recycle Bin: where it was before it was deleted
+    public string Folder => Origin ?? Path.GetDirectoryName(FullPath) ?? "";   // the Folder column of search results
     public bool IsHidden { get; }   // shown dimmed, like File Explorer
     /// "Group by": the heading this item sits under and that heading's place in the order (Today before Yesterday...).
     public double Score { get; set; }   // search results: how well the name fits (higher is better)

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // Cross-module declarations for DeskBar3. Everything here runs in the taskbar process unless noted.
 #include "ui.h"
 
@@ -7,6 +7,7 @@
 #define N_HOOKS L"DB3.Hooks"
 #define N_WINKEY L"DB3.WinKey"
 #define N_CLIPKEY L"DB3.ClipKey"   // Win+V: the input helper asks for the clipboard history
+#define N_NOTIFKEY L"DB3.NotifKey"   // Win+N: the input helper asks for the notifications centre
 #define N_READY L"DB3.Ready"
 #define N_TYPEAHEAD L"DB3.TypeAhead"
 #define N_TYPEAHEAD_LOCK L"DB3.TypeAheadLock"
@@ -75,7 +76,7 @@ bool WinMoveMoreSelfTest(ws& detail);                                  // winmov
 ws TouchDownsText(uint64_t withinMs);                                  // the touch-screen fingers of the last withinMs: where each came down, how big, where last (gesture.cpp, for the touch-resize log)
 bool LastTouchDown(POINT& p);                                          // where the newest touch-screen finger came down (gesture.cpp)
 void GesturesStart();                                                   // three-finger swipe down on the touchpad minimises everything (gesture.cpp)
-struct SwipeTracker { bool armed = false; float sx = 0, sy = 0, lx = 0, ly = 0; int Feed(int fingers, float x, float y); };   // 1 = a three-finger swipe down just ended
+struct SwipeTracker { bool armed = false; float sx = 0, sy = 0, lx = 0, ly = 0; int Feed(int fingers, float x, float y); };   // 1 = a three-finger swipe down just ended, 2 = one up
 
 // ---------- system state (each service runs on its own thread; the UI only reads snapshots) ----------
 struct BattState { bool present = false, charging = false, ac = false, saver = false; int pct = 100; int secsLeft = -1; };
@@ -163,7 +164,9 @@ void SysPoke();                                  // something changed on the UI 
 ws KeyboardLabel(HWND fg);                       // "ENG", "ΕΛ", ... ("" if only one layout is installed)
 
 // ---------- panels (flyouts) ----------
-enum class Panel { None, Start, Quick, Clock, Clip };
+enum class Panel { None, Start, Quick, Clock, Clip, Notif };
+// notifpanel.cpp: notifications centre (Win+N, bell on the bar) over Windows' UserNotificationListener
+bool NotifKeyIsOurs(UINT vk, bool winDown, bool ctrl, bool alt, bool shift, bool on); void NotifStart(); int NotifCount(); bool NotifSelfTest(ws& detail);
 // clipboard.cpp: clipboard history (Win+V), pinned snippets saved encrypted, private copies never kept
 constexpr size_t kClipMaxRecent = 25, kClipMaxPinned = 50, kClipMaxChars = 20000;   // ~1 MB at most for a full history of the longest texts
 struct ClipItem { ws text; bool pinned = false; uint64_t at = 0; };          // at: unix seconds it was copied (0 = unknown)
@@ -193,11 +196,12 @@ void OpenSettingsWindow();
 
 // ---------- hover previews ----------
 struct PreviewReq { Wnd* wnd; View* anchor; ws key, name, iconKey; std::vector<WinInfo> wins; bool touch; };
-void PreviewOpen(const PreviewReq& r);
+void PreviewOpen(const PreviewReq& r, const wchar_t* why = L"?");
 void PreviewHideSoon();
 void PreviewCancelHide();
-void PreviewClose();
+void PreviewClose(const wchar_t* why = L"?");
 unsigned PreviewCloseGen();
+void PreviewProbeStart();   // logs every DeskBar-owned window that appears or goes away ("preview probe:")
 bool PreviewShowingFor(const ws& key);
 void PreviewSnapshot(const ws& path);   // debug
 
@@ -265,6 +269,10 @@ void DeskAppsChanged();   // settingswin.cpp: redraw the Desk apps page
 bool ThemesSeparate(); ws ThemeOf(const ws& app); void ThemeSet(const ws& app, const ws& id); void ThemesSetSeparate(bool on);   // deskapps.cpp: Settings > Colours
 Json DeskDrawerSettings(); bool DeskDrawerIsDefault(); void DeskDrawerSet(const ws& key, const ws& value);
 void SettingsReopenAfterRestart(); void SettingsReopenCheck(); void SettingsOpenFromApp(int code);   // settingswin.cpp
+struct DeskSettingEntry { ws title, words, sub, target; };   // Start's search lists Desk's own Settings: its pages ("desk:page:N") and every setting ("desk:find:N")
+const std::vector<DeskSettingEntry>& DeskSettingEntries();
+void SettingsOpenTarget(const ws& target);   // opens the window straight on that page (and flashes the setting): no other page shows first
+void QuickOpenPage(const ws& page, HMONITOR mon);   // quickpanel.cpp: Quick Settings opens already on wifi|bt|sound|display (no main page first)
 int SettingsPageForCode(int code); int PageNamed(const ws& n);   // settingswin.cpp: which page another app's code, or a --page name, opens
 ws ExeOfOpenCommand(const ws& cmd); ws DeskDrawerPipeName();   // shellx.cpp / deskapps.cpp, for the launch self-test
 bool LaunchSelfTest(ws& detail);   // launchtest.cpp

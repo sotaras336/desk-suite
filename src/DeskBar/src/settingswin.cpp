@@ -91,9 +91,13 @@ void PageTaskbar(View* col) {
     Row(c, 0xE71D, L"Windows key opens DeskBar's Start", L"Off: the Windows key opens Windows' own Start.", S.winKeyOpensStart, [](bool v) { S.winKeyOpensStart = v; });
     c = Card(col, L"On the bar");
     Row(c, 0xE83F, L"Battery percentage", L"Next to the battery icon.", S.showBatteryPercent, [](bool v) { S.showBatteryPercent = v; });
+    Row(c, 0xE7C4, L"Task view button", L"Next to Start; opens Windows' Task view.", S.taskViewButton, [](bool v) { S.taskViewButton = v; for (auto* b : AllBars()) if (b->taskBtn) b->taskBtn->Show(v); });
     Row(c, 0xE768, L"Media player", L"Song, artist and play controls while something plays.", S.showMedia, [](bool v) { S.showMedia = v; });
     Row(c, 0, L"DeskMode button", L"Next to the keyboard language; opens DeskMode.", S.dmButton, [](bool v) { S.dmButton = v; for (auto* b : AllBars()) if (b->dmBtn) b->dmBtn->Show(v); }, IconRes(2, 32));
     for (int i = 0; i < kWidgetCount; i++) { ws id = kWidgets[i].id; Row(c, 0xE721, L"Search box", id == L"search" ? ws(L"Next to the Windows key. Type, press Enter: searches Google.") : ws(kWidgets[i].name), HasWidget(id), [id](bool v) { SetWidget(id, v); }); }
+    c = Card(col, L"Notifications");
+    Row(c, 0xEA8F, L"Notifications centre", L"The bell and Windows key + N open DeskBar's own list. Off: Windows' own.", S.notifCentre, [](bool v) { S.notifCentre = v; for (auto* b : AllBars()) if (b->bellBtn) b->bellBtn->Show(v && S.notifBell); });
+    Row(c, 0xEA8F, L"Bell on the bar", L"Optional. Off: open notifications with Windows key + N or the bell in the calendar.", S.notifBell, [](bool v) { S.notifBell = v; for (auto* b : AllBars()) if (b->bellBtn) b->bellBtn->Show(S.notifCentre && v); });
     c = Card(col, L"Clipboard");
     Row(c, 0xE77F, L"Clipboard history", L"Remembers the last 25 things you copied until you sign out. Copies from password managers are never kept.", S.clipHistory, [](bool v) { ClipSetOn(v); });
     Row(c, 0xE765, L"Windows key + V opens it", L"Off: Windows key + V opens Windows' own clipboard.", S.clipWinV, [](bool v) { S.clipWinV = v; });
@@ -104,7 +108,7 @@ void PageTaskbar(View* col) {
       Btn(r, L"Clear history", 0xE74D, false, [] { ClipClearHistory(); })->va = Al::Center; }
     c = Card(col, L"Effects");
     Row(c, 0xE71E, L"Magnify apps under the mouse", L"The icon you point at grows smoothly, the others stay put.", S.hoverMagnify, [](bool v) { S.hoverMagnify = v; for (auto* b : AllBars()) for (auto* t : b->btns) t->Invalidate(); });
-    ResetRow(col, kPgTaskbar, [] { S.winKeyOpensStart = true; S.showBatteryPercent = true; S.showMedia = true; S.hoverMagnify = false; S.clipWinV = true; ClipSetOn(true);
+    ResetRow(col, kPgTaskbar, [] { S.taskViewButton = false; for (auto* b : AllBars()) if (b->taskBtn) b->taskBtn->Show(false); S.winKeyOpensStart = true; S.showBatteryPercent = true; S.showMedia = true; S.hoverMagnify = false; S.clipWinV = true; ClipSetOn(true);
         S.dmButton = true; for (auto* b : AllBars()) { if (b->dmBtn) b->dmBtn->Show(true); for (auto* t : b->btns) t->Invalidate(); } });
 }
 
@@ -359,8 +363,9 @@ RECT SettingsRectOn(const RECT& wk, float sc) {
     int w = std::min((int)(980 * sc), ww - 2 * m), h = std::min((int)(std::clamp(wh / sc - 80, 560.f, 780.f) * sc), wh - 2 * m);
     int x = wk.left + (ww - w) / 2, y = wk.top + (wh - h) / 2; return {x, y, x + w, y + h};
 }
+static int g_startPage = -1;   // SettingsOpenTarget: the page a new window is built on
 void OpenSettingsWindow() {
-    if (g_sw && g_sw->hwnd) { ShowWindow(g_sw->hwnd, SW_SHOW); SetForegroundWindow(g_sw->hwnd); return; }
+    if (g_sw && g_sw->hwnd) { ShowWindow(g_sw->hwnd, IsIconic(g_sw->hwnd) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(g_sw->hwnd); return; }
     g_sw = std::make_unique<SettingsWnd>(); POINT at{}; GetCursorPos(&at);   // opens on the screen you clicked on
     HMONITOR mon = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi); UINT dx = 96, dy = 96; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy); float sc = dx / 96.f;
     RECT sr = SettingsRectOn(mi.rcWork, sc); int x = sr.left, y = sr.top, w = sr.right - sr.left, h = sr.bottom - sr.top;
@@ -411,7 +416,7 @@ void OpenSettingsWindow() {
     auto* foot = Dim(rail, L"Changes apply right away.", 12); foot->margin = Thick(8, 0, 0, 0);
     { auto* d = MkBox(main); d->fw = 1; d->bg = Fill(0x0E); }
     g_scroll = main->Add(new Scroll()); g_scroll->star = 1;
-    int start = 0; wchar_t e[8]{}; if (GetEnvironmentVariableW(L"DB3_SETPAGE", e, 8)) start = std::clamp(_wtoi(e), 0, 8);   // dev: which page a snapshot shows
+    int start = std::max(g_startPage, 0); wchar_t e[8]{}; if (g_startPage < 0 && GetEnvironmentVariableW(L"DB3_SETPAGE", e, 8)) start = std::clamp(_wtoi(e), 0, 8);   // dev: which page a snapshot shows
     Show(start);
     ShowWindow(g_sw->hwnd, SW_SHOW); SetForegroundWindow(g_sw->hwnd);
     g_sw->onDeactivate = nullptr;
@@ -432,4 +437,24 @@ void SettingsReopenCheck() {
     std::string d; ws p = DataPath(L"reopen-settings.txt"); if (!ReadAll(p, d)) return; DeleteFileW(p.c_str());
     int page = atoi(d.c_str()); if (page < 0 || page >= (int)(sizeof kPages / sizeof kPages[0])) return;
     OpenSettingsWindow(); Show(page);
+}
+
+// Start's search: Desk's own Settings. A page is found by its name and a few words people type; a setting by the same words the in-window search uses.
+const std::vector<DeskSettingEntry>& DeskSettingEntries() {
+    static std::vector<DeskSettingEntry> v;
+    if (v.empty()) {
+        const wchar_t* pw[] = {L"bar start menu tray clock", L"monitors mouse cursor snap resize", L"refresh rate go max go easy", L"color colors colour theme accent dark light personalization themes", L"files folders explorer open save",
+            L"memory services speed", L"installed apps update", L"startup boot sign in backup", L"support bug report"};
+        for (int i = 0; i < (int)(sizeof kPages / sizeof kPages[0]); i++) v.push_back({kPages[i].name, pw[i], L"Desk settings", Fmt(L"desk:page:%d", i)});
+        for (int i = 0; i < (int)(sizeof kFind / sizeof kFind[0]); i++) v.push_back({kFind[i].title, kFind[i].words, ws(L"Desk settings \u00B7 ") + kPages[kFind[i].page].name, Fmt(L"desk:find:%d", i)});
+    }
+    return v;
+}
+void SettingsOpenTarget(const ws& t) {   // desk:page:N or desk:find:N
+    bool find = StartsI(t, L"desk:find:"); int n = t.size() > 10 ? _wtoi(t.c_str() + 10) : -1, np = (int)(sizeof kPages / sizeof kPages[0]), nf = (int)(sizeof kFind / sizeof kFind[0]);
+    if (n < 0 || n >= (find ? nf : np)) return;
+    int page = find ? kFind[n].page : n; g_hl = find ? kFind[n].title : L"";
+    if (g_sw && g_sw->hwnd) { g_query.clear(); if (g_find) g_find->SetText(L"", false); Show(page); OpenSettingsWindow(); }   // already up: change the page, then bring it forward
+    else { g_startPage = page; OpenSettingsWindow(); g_startPage = -1; }   // new: built on that page, shown once
+    if (g_sw && g_sw->hwnd) ForceForeground(g_sw->hwnd);
 }

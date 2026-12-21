@@ -420,7 +420,7 @@ struct StartPanel : Flyout {
     void BuildPreview(const Result& r) {
         preview->Clear(); auto* ih = MkBox(preview); ih->fh = 64; ih->margin = Thick(0, 0, 0, 12); IconFor(ih, r, 56);
         auto* t = MkLabel(preview, r.title, FText(16, 600)); t->wrap = true; t->ta = TA::Center;
-        ws kind = r.kind == RKind::App ? L"App" : r.kind == RKind::Setting ? L"System settings" : r.kind == RKind::Folder ? L"Folder" : r.kind == RKind::Calc ? L"Calculator" : r.kind == RKind::Run ? L"Command" : r.kind == RKind::Program ? L"Program" : FriendlyAppFor(ExtOf(r.target)) + L" file";
+        ws kind = r.kind == RKind::App ? L"App" : r.kind == RKind::Setting ? (StartsI(r.target, L"desk:") ? L"Desk settings" : L"Windows settings") : r.kind == RKind::Folder ? L"Folder" : r.kind == RKind::Calc ? L"Calculator" : r.kind == RKind::Run ? L"Command" : r.kind == RKind::Program ? L"Program" : FriendlyAppFor(ExtOf(r.target)) + L" file";
         auto* k = MkLabel(preview, kind, FText(12), Col(K::White, K::Dim)); k->ha = Al::Center;
         if (r.kind == RKind::File || r.kind == RKind::Folder) { auto* p = MkLabel(preview, Shorten(r.target), FText(11), Col(K::White, K::Faint)); p->wrap = true; p->ta = TA::Center; p->margin = Thick(0, 6, 0, 0); }
         Divider(preview, Thick(-20, 18, -20, 10));
@@ -453,7 +453,10 @@ struct StartPanel : Flyout {
         switch (r.kind) {
         case RKind::App: OpenApp(r.appId); Close(); break;
         case RKind::Calc: ClipboardSetText(r.target); search->SetText(r.target); break;
-        case RKind::Setting: { size_t sp = r.target.find(L' '); Launch(r.target.substr(0, sp), sp == ws::npos ? L"" : r.target.substr(sp + 1)); Close(); break; }
+        case RKind::Setting: {
+            if (StartsI(r.target, L"desk:quick:")) { Close(); QuickOpenPage(r.target.substr(11), mon); break; }
+            if (StartsI(r.target, L"desk:")) { Close(); SettingsOpenTarget(r.target); break; }
+            size_t sp = r.target.find(L' '); Launch(r.target.substr(0, sp), sp == ws::npos ? L"" : r.target.substr(sp + 1)); Close(); break; }
         case RKind::Run: RunCommand(r, false); break;
         default: Launch(r.target); Close();
         }

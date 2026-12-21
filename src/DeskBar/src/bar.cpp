@@ -41,6 +41,14 @@ struct StartBtn : View {
         for (int i = 0; i < 4; i++) { Rf c = Rf::XYWH(r.l + (i & 1) * gp, r.t + (i >> 1) * gp, q, q); g.Fill(c, b, 1); }
     }
 };
+struct TaskViewBtn : View {   // Task view: two cards, one behind the other (the picture Windows' own button has); opens Windows' own Task view
+    TaskViewBtn() { fw = 40; fh = 40; margin = Thick(0, 0, 2, 0); va = Al::Center; ha = Al::Start; hit = true; radius = 4; bgHover = SolidB(K::White, 0x1A); bgPress = SolidB(K::White, 0x10); tip = L"Task view"; accName = L"Task view"; }
+    void PaintContent(Gfx& g) override {
+        float cx = rc.cx(), cy = rc.cy(); D2D1_COLOR_F c = Col(K::White, 0xE0);
+        Rf back = Rf::XYWH(cx - 8, cy - 8, 12, 9), front = Rf::XYWH(cx - 4, cy - 1.5f, 12, 9);
+        g.Stroke(back, c, 2, 1.4f); g.FillC(front.Inset(-1.5f), Col(K::Bar, 0xFF), 3); g.Stroke(front, c, 2, 1.4f);   // the front card hides the corner of the back one
+    }
+};
 struct Strip : View {       // show-desktop strip at the far right
     Strip() { fw = 8; hit = true; bg = SolidB(K::White, 0x01); tip = L"Show desktop"; onClick = [] { ToggleDesktop(); }; }
     void PaintContent(Gfx& g) override { if (hovered) g.FillC({rc.l, rc.t, rc.l + 1, rc.b}, Col(K::White, 0x50)); }
@@ -58,7 +66,7 @@ TaskBtn::TaskBtn() {
         if (in) {
             if (wnd && wnd->touchLast) return;
             unsigned gen = PreviewCloseGen();   // a click, right-click or drag closes the preview: then this delayed open must not fire
-            auto open = [this, gen] { if (hoverTimer) { UiKillTimer(hoverTimer); hoverTimer = 0; } if (gen != PreviewCloseGen() || MenuOpen()) return; PreviewOpen(Req(false)); };
+            auto open = [this, gen] { if (hoverTimer) { UiKillTimer(hoverTimer); hoverTimer = 0; } if (gen != PreviewCloseGen() || MenuOpen()) return; PreviewOpen(Req(false), L"hover timer"); };
             if (PreviewShowingFor(L"*")) open(); else hoverTimer = UiTimer(300, open);
         } else PreviewHideSoon();
     };
@@ -118,7 +126,7 @@ void TaskBtn::Click(bool shift) {
         WinTrackerPoke(); return;
     }
     bool inGroup = false; for (auto& w : e.wins) if (w.h == fg) inGroup = true;
-    if (wnd->touchLast || inGroup) { PreviewOpen(Req(wnd->touchLast)); return; }
+    if (wnd->touchLast || inGroup) { PreviewOpen(Req(wnd->touchLast), L"click"); return; }
     ForceForeground(e.wins[0].h); WinTrackerPoke();   // most recently used (top of the z-order)
 }
 void TaskBtn::CycleWindow(float dir) {
@@ -223,6 +231,7 @@ bool Bar::Init() {
 
     startBtn = left->Add(new StartBtn()); startBtn->onClick = [this] { TogglePanel(Panel::Start, this); };
     startBtn->onRight = [this] { SendKeys({VK_LWIN, 'X'}); };
+    taskBtn = left->Add(new TaskViewBtn()); taskBtn->onClick = [] { SendKeys({VK_LWIN, VK_TAB}); }; taskBtn->visible = S.taskViewButton;   // right after Start; off unless Settings > Taskbar turns it on
     WidgetsBuild(this, left);   // widgets sit right after the Start button, before the pins
 
     // right cluster, left to right
@@ -264,6 +273,8 @@ bool Bar::Init() {
         gBattFill = MkGlyph(st, 0xEBA0, 16); gBattOutline = MkGlyph(st, 0xEBA0, 16);
         battPct = MkLabel(bt, L"", FText(12)); battPct->va = Al::Center; bt->tip = L"";
     }
+    bellBtn = BarBtn(right); bellBtn->pad = Thick(8, 0); bellBtn->visible = S.notifCentre && S.notifBell; bellBtn->tip = L"Notifications"; bellBtn->onClick = [this] { TogglePanel(Panel::Notif, this); };
+    { gBell = MkGlyph(bellBtn, 0xEA8F, 16); gBell->va = Al::Center; }
     clockBtn = BarBtn(right); clockBtn->margin = Thick(0, 0, 8, 0); clockBtn->pad = Thick(10, 0, 10, 0); clockBtn->onClick = [this] { TogglePanel(Panel::Clock, this); };
     { auto* c = MkBox(clockBtn, Lay::V); c->va = Al::Center;
       clockT = MkLabel(c, TimeText(), FText(12)); clockT->ta = TA::Right; clockD = MkLabel(c, DateText(), FText(12)); clockD->ta = TA::Right; }
@@ -287,7 +298,7 @@ void Bar::Sync(const std::vector<Entry>& es, HWND fg) {
         if (!b) b = new TaskBtn();
         next.push_back(b);
     }
-    std::vector<View*> kids{startBtn}; for (auto& w : widgetViews) kids.push_back(w.second);
+    std::vector<View*> kids{startBtn, taskBtn}; for (auto& w : widgetViews) kids.push_back(w.second);
     for (size_t i = 0; i < es.size(); i++) kids.push_back(next[i]);
     for (auto* x : btns) if (std::find(next.begin(), next.end(), x) == next.end()) { x->parent = nullptr; delete x; }
     for (auto* b : next) if (!b->parent) { b->parent = left; b->SetWnd(this); }
@@ -301,6 +312,7 @@ void Bar::UpdateStatus() {
     else switch (n.kind) { case NetState::WiFi: gn = n.bars <= 1 ? 0xE872 : n.bars == 2 ? 0xE873 : n.bars == 3 ? 0xE874 : 0xE701; break; case NetState::Ether: gn = 0xE839; break; case NetState::Other: gn = 0xE774; break; default: gn = 0xF384; }
     gNet->Set(gn);
     VolState v = Volume(); gVol->Set(v.muted || v.vol < 0.001f ? 0xE74F : v.vol < 0.34f ? 0xE993 : v.vol < 0.67f ? 0xE994 : 0xE995);
+    { int n = NotifCount(); gBell->col = n > 0 ? Col(K::Accent) : Col(K::White); bellBtn->tip = n > 0 ? Fmt(L"Notifications\n%d new", n) : ws(L"Notifications"); bellBtn->Show(S.notifCentre && S.notifBell); }
     BattState b = Battery(); View* bt = battPct->parent;
     bt->Show(b.present);
     if (b.present) {

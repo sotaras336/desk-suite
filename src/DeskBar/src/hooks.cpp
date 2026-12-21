@@ -9,7 +9,7 @@ void TypeAheadBegin(); bool TypeAheadActive(); bool TypeAheadPress(UINT vk, UINT
 namespace {
 const ULONG_PTR kTag = 0xDB3DB3;       // our own injected keys: the hook lets them through
 HANDLE g_winKeyEv = nullptr; HHOOK g_kb = nullptr, g_ms = nullptr;
-HANDLE g_clipKeyEv = nullptr; bool g_vSwallowed = false;
+HANDLE g_clipKeyEv = nullptr, g_notifKeyEv = nullptr; bool g_vSwallowed = false, g_nSwallowed = false;
 bool g_winDown = false, g_comboUsed = false; uint64_t g_lastWinDown = 0; bool g_testInject = false;
 
 void SendTagged(std::initializer_list<std::pair<WORD, bool>> keys) {   // (vk, isUp)
@@ -48,9 +48,17 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     }
     if (k->vkCode == 'V' && w == WM_KEYDOWN && k->dwExtraInfo != kTag && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !Down(VK_LWIN) && !Down(VK_RWIN) && PasteToFreeSpot()) return 1;
     bool clipKey = S.clipHistory && S.clipWinV;   // Win+V opens DeskBar's clipboard history (clipboard.cpp)
-    if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey)) return CallNextHookEx(g_kb, code, w, l);
+    bool notifKey = S.notifCentre;   // Win+N opens DeskBar's notifications centre (notifpanel.cpp)
+    if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey && !notifKey)) return CallNextHookEx(g_kb, code, w, l);
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN, up = w == WM_KEYUP || w == WM_SYSKEYUP; UINT vk = k->vkCode;
     if (vk == 'V' && up && g_vSwallowed) { g_vSwallowed = false; return 1; }   // the V of a Win+V we took: Windows never sees it
+    if (vk == 'N' && up && g_nSwallowed) { g_nSwallowed = false; return 1; }   // and Win+N
+    if (down && vk == 'N' && g_winDown && !notifKey && !Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT)) Log(L"Win+N left to Windows: the Notifications centre setting is off");
+    if (down && NotifKeyIsOurs(vk, g_winDown, Down(VK_CONTROL), Down(VK_MENU), Down(VK_SHIFT), notifKey)) {
+        bool repeat = g_nSwallowed; g_comboUsed = true; g_nSwallowed = true;
+        if (!repeat) { Log(L"Win+N taken: opening the notifications centre"); SendTagged({{0xE8, false}, {0xE8, true}}); AllowSetForegroundWindow(ASFW_ANY); if (g_notifKeyEv) SetEvent(g_notifKeyEv); }
+        return 1;
+    }
     if (down && ClipKeyIsOurs(vk, g_winDown, Down(VK_CONTROL), Down(VK_MENU), Down(VK_SHIFT), clipKey)) {
         // Windows saw Win go down; a dummy key makes the coming Win-up a "Win+something", so neither Windows' Start nor its own Win+V opens
         g_comboUsed = true; g_vSwallowed = true; SendTagged({{0xE8, false}, {0xE8, true}});
@@ -224,7 +232,7 @@ int RunHooks(DWORD parentPid) {
     HANDLE single = CreateMutexW(nullptr, TRUE, N_HOOKS); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; (void)single;
     LogInit(false); LoadSettings(); Boot(Fmt(L"helper main (parent %lu)", parentPid).c_str());
     wchar_t e[8]; g_testInject = GetEnvironmentVariableW(L"DB3_TEST_INJECT", e, 8) && e[0] == L'1';   // test injection is ignored unless this is set
-    g_winKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_WINKEY); g_clipKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY);
+    g_winKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_WINKEY); g_clipKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY); g_notifKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY);
     std::thread(KeyThread).detach(); std::thread(MouseThread).detach();
     HANDLE parent = parentPid ? OpenProcess(SYNCHRONIZE, FALSE, parentPid) : nullptr; ws sig = MonSignature(); int n = 0;
     for (;;) {
@@ -243,7 +251,7 @@ void HooksEnsure(DWORD parentPid) {
 }
 void HooksListen() {
     std::thread([] {
-        HANDLE ev[2] = {CreateEventW(nullptr, FALSE, FALSE, N_WINKEY), CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY)};
-        for (;;) { DWORD r = WaitForMultipleObjects(2, ev, FALSE, INFINITE); if (r == WAIT_OBJECT_0) UiPost([] { TogglePanel(Panel::Start, nullptr); }); else if (r == WAIT_OBJECT_0 + 1) UiPost([] { TogglePanel(Panel::Clip, nullptr); }); else Sleep(100); }
+        HANDLE ev[3] = {CreateEventW(nullptr, FALSE, FALSE, N_WINKEY), CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY), CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY)};
+        for (;;) { DWORD r = WaitForMultipleObjects(3, ev, FALSE, INFINITE); if (r == WAIT_OBJECT_0) UiPost([] { TogglePanel(Panel::Start, nullptr); }); else if (r == WAIT_OBJECT_0 + 1) UiPost([] { TogglePanel(Panel::Clip, nullptr); }); else if (r == WAIT_OBJECT_0 + 2) UiPost([] { TogglePanel(Panel::Notif, nullptr); }); else Sleep(100); }
     }).detach();
 }
