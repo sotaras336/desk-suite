@@ -83,6 +83,7 @@ public partial class App : Application
         if (answer != MessageBoxResult.Yes) return 1;
         foreach (var l in new[] { System.IO.Path.Combine(Programs, "DeskTune.lnk"), System.IO.Path.Combine(Desktop, "DeskTune.lnk"), System.IO.Path.Combine(Programs, "Uninstall DeskTune.lnk") })
             try { System.IO.File.Delete(l); } catch { }
+        try { System.IO.File.Delete(NewStartup.File); Watch.Enabled = false; } catch { }
         var dir = System.IO.Path.GetDirectoryName(InstalledExe)!; var mark = System.IO.Path.Combine(dir, UninstallMark);
         try { System.IO.File.WriteAllText(mark, ""); } catch { }   // an install in the next 3 s deletes this, and the folder stays
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c ping 127.0.0.1 -n 3 > nul & if exist \"{mark}\" rmdir /s /q \"{dir}\"") { CreateNoWindow = true, UseShellExecute = false });
@@ -92,7 +93,7 @@ public partial class App : Application
     /// --size 1280x670: open at exactly this size (to photograph how it looks on a small screen).
     public static Size? ForcedSize;
 
-    /// DeskTune.exe  [--install]  [--selftest report.txt]  [--snapshot out.png]  [--makeicon file.ico]  [--size WxH]
+    /// DeskTune.exe  [--install]  [--check]  [--tell on|off]  [--selftest report.txt]  [--snapshot out.png]  [--makeicon file.ico]  [--size WxH]
     /// One-off errors used to close the app without a trace. Now they are written to crash.log; an error in the window itself no longer closes it
     /// (after 20 in one run it is let through: something is really broken).
     private void CrashNet(string app)
@@ -137,9 +138,24 @@ public partial class App : Application
             if (ok && setupName && !a.Contains("--nostart")) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(InstalledExe) { UseShellExecute = false });
             Shutdown(ok ? 0 : 1); return;
         }
+        if (Elevation.OtherAccount)
+        {
+            MessageBox.Show("DeskTune was started as another account, so it would change that account's settings instead of yours. Nothing was changed.\n\nOpen DeskTune normally, from your own account.", "DeskTune", MessageBoxButton.OK, MessageBoxImage.Information);
+            Shutdown(0); return;
+        }
+        if (Array.IndexOf(a, "--tell") is >= 0 and var at && at + 1 < a.Length) { Watch.Enabled = a[at + 1] == "on"; Shutdown(0); return; }   // the switch in Desk settings
+        if (Array.IndexOf(a, "--warn") is >= 0 and var warnAt && warnAt + 1 < a.Length)   // the new-startup warning's switch in Desk settings
+        {
+            using var one = new Mutex(false, "DeskTune.Warn");   // on, then off at once: they happen in that order
+            try { one.WaitOne(30000); } catch (AbandonedMutexException) { }
+            try { Task.Run(() => NewStartup.Set(a[warnAt + 1] == "on")).Wait(); } catch { }
+            one.ReleaseMutex(); Shutdown(0); return;
+        }
+        if (a.Contains("--check")) { ShutdownMode = ShutdownMode.OnExplicitShutdown; CrashNet("DeskTune"); Watch.Run(a.Contains("now"), a.Contains("--new-only")); return; }   // the look after sign-in (Watch.cs)
         if (SingleInstance.HandOver(a)) { Shutdown(0); return; }   // DeskTune is already open: that window comes forward (SingleInstance.cs)
         string? forced = null; for (int i = 0; i + 1 < a.Length; i++) if (a[i] == "--theme") forced = a[i + 1];   // dev: --theme glass (pictures without touching the suite's theme)
-        Theme.Load(forced ?? SharedTheme.Read() ?? "black"); Theme.Apply();   // the suite's one theme (DeskBar / DeskDrawer pick it); Black when there is none
+        if (forced == null) SharedTheme.First();   // nothing ever chosen: Windows' app mode, once
+        Theme.Load(forced ?? SharedTheme.Read()); Theme.Apply();   // the suite's one theme (DeskBar / DeskDrawer pick it); Theme.Default when there is none
         CrashNet("DeskTune");
         var w = new MainWindow(); w.SourceInitialized += (_, _) => SingleInstance.Listen(w); w.Show();
         if (forced == null) try
@@ -149,6 +165,7 @@ public partial class App : Application
             fw.Changed += (_, _) => Changed(); fw.Created += (_, _) => Changed(); fw.Deleted += (_, _) => Changed(); fw.Renamed += (_, _) => Changed(); _themeWatch = fw;   // Renamed: DeskBar writes theme.txt as a .tmp renamed over it (WriteAtomic), so that is the only event its colour changes raise
         } catch { }
         if (a.Contains("--colour")) w.Dispatcher.BeginInvoke(() => ColourWindow.Show(w), System.Windows.Threading.DispatcherPriority.ApplicationIdle);   // dev: a picture of the colour window
+        if (a.Contains("--cleanup")) { w.TakeTicks(a); w.Dispatcher.BeginInvoke(new Action(w.OpenCleanup), System.Windows.Threading.DispatcherPriority.ApplicationIdle); }   // "Include system folders": back to that page, with rights
         if (a.Contains("--undoall")) w.Dispatcher.BeginInvoke(w.UndoAll, System.Windows.Threading.DispatcherPriority.ApplicationIdle);   // "Put everything back" in the Desk settings window
         if (!a.Contains("--snapshot") && !a.Contains("--settingsshot") || Environment.GetEnvironmentVariable("DESK_UPDATE_BASE") != null) Updater.Start();   // a snapshot run never asks GitHub
         for (int i = 0; i + 1 < a.Length; i++) if (a[i] == "--snapshot") SelfTest.SnapshotLater(w, a[i + 1]);

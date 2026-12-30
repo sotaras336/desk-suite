@@ -51,25 +51,63 @@ public partial class MainWindow
     {
         if (Path.GetDirectoryName(archive) is not { } dir) return;
         string stem = Path.GetFileNameWithoutExtension(archive); if (stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)) stem = stem[..^4];   // "x.tar.gz" -> "x"
+        if (_zipCts != null) { Flash("One archive at a time: the other is still running"); return; }
+        if (LoneGz(archive))   // one compressed file, not a bundle: it becomes that file again, next to the .gz
+        {
+            string file = ShellOps.Unique(dir, Path.GetFileNameWithoutExtension(stem), Path.GetExtension(stem));
+            RunZipJob("Extracting", (_, ct) => LibArchive.Gunzip(archive, file, ct), dir, file, "Extracted to ");
+            return;
+        }
         string target = ShellOps.Unique(dir, stem, "");
         bool zip = Path.GetExtension(archive).Equals(".zip", StringComparison.OrdinalIgnoreCase);
-        RunZipJob("Extracting", (say, ct) => { if (zip) UnzipTo(archive, target, say, ct); else UntarTo(archive, target, ct); }, dir, target, "Extracted to ");
+        string? password = null;
+        if (zip && HasPassword(archive))
+        {
+            password = PasswordWindow.Ask(this, Path.GetFileName(archive), p => LibArchive.PasswordOpens(archive, p));
+            if (password == null) return;   // cancelled: nothing has been made yet
+        }
+        RunZipJob("Extracting", (say, ct) => { if (zip) UnzipTo(archive, target, say, ct, password); else UntarTo(archive, target, ct); }, dir, target, "Extracted to ");
     }
 
-    internal static void UnzipTo(string zip, string target, Action<double>? say, CancellationToken ct)
+    /// A zip that can't be read at all answers no: the job itself then says what is wrong with it.
+    private static bool HasPassword(string zip)
     {
-        using var z = ZipFile.OpenRead(zip); long total = 0, done = 0; foreach (var e in z.Entries) total += e.Length;
+        try { using var z = ZipFile.Open(zip, ZipArchiveMode.Read, LibArchive.ZipNames); return z.Entries.Any(e => e.IsEncrypted); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// x.gz that is not a .tar.gz under another name: tar.exe refuses those. A tar says "ustar" at byte 257.
+    internal static bool LoneGz(string archive)
+    {
+        if (!archive.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) || archive.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var g = new GZipStream(File.OpenRead(archive), CompressionMode.Decompress);
+            var head = new byte[262];
+            return g.ReadAtLeast(head, head.Length, false) < head.Length || !head.AsSpan(257).SequenceEqual("ustar"u8);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static void UnzipTo(string zip, string target, Action<double>? say, CancellationToken ct, string? password = null)
+    {
+        using var z = ZipFile.Open(zip, ZipArchiveMode.Read, LibArchive.ZipNames); long total = 0, done = 0; foreach (var e in z.Entries) total += e.Length;
         string root = Path.GetFullPath(target).TrimEnd('\\') + "\\"; Directory.CreateDirectory(root); var buf = new byte[1 << 17];
+        // With a password, the bytes come from libarchive and the names from .NET: both walk the zip in the same order, and the sizes are compared to be sure.
+        bool locked = z.Entries.Any(e => e.IsEncrypted);
+        if (locked && password == null) throw new IOException("This zip is protected by a password.");
+        using var secret = locked ? LibArchive.Zip(zip, password!) : null;
         foreach (var e in z.Entries)
         {
             ct.ThrowIfCancellationRequested();
+            if (secret != null && secret.Next() != e.Length) throw new IOException("DeskDrawer can't extract this password-protected zip.");
             // a name inside a zip is not to be trusted: "..\..\Startup\x.exe" would land outside the folder being made. Anything that does not stay inside is refused.
             string dest = Path.GetFullPath(Path.Combine(root, e.FullName));
             if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new IOException("This zip has an entry that tries to write outside its own folder (“" + e.FullName + "”). Nothing more was extracted.");
             if (e.FullName.EndsWith('/') || e.FullName.EndsWith('\\')) { Directory.CreateDirectory(dest); continue; }
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-            using (var src = e.Open()) using (var dst = new FileStream(dest, FileMode.CreateNew, FileAccess.Write))
-                for (int n; (n = src.Read(buf, 0, buf.Length)) > 0;) { ct.ThrowIfCancellationRequested(); dst.Write(buf, 0, n); done += n; say?.Invoke(total > 0 ? (double)done / total : 1); }
+            using (var src = secret == null ? e.Open() : null) using (var dst = new FileStream(dest, FileMode.CreateNew, FileAccess.Write))
+                for (int n; (n = src?.Read(buf, 0, buf.Length) ?? secret!.Read(buf)) > 0;) { ct.ThrowIfCancellationRequested(); dst.Write(buf, 0, n); done += n; say?.Invoke(total > 0 ? (double)done / total : 1); }
             try { File.SetLastWriteTime(dest, e.LastWriteTime.DateTime); } catch { }
         }
     }
@@ -91,6 +129,7 @@ public partial class MainWindow
     private void RunZipJob(string verb, Action<Action<double>, CancellationToken> job, string dir, string target, string done)
     {
         if (_zipCts != null) { Flash("One archive at a time: the other is still running"); return; }
+        NewAction();
         var cts = _zipCts = new CancellationTokenSource(); Status.Text = verb + "…"; long last = 0;
         void Say(double part)   // from the worker: at most five updates a second reach the window
         {
@@ -98,19 +137,21 @@ public partial class MainWindow
             Dispatcher.BeginInvoke(() => { if (_zipCts == cts && !cts.IsCancellationRequested) Status.Text = $"{verb}… {Math.Clamp(part, 0, 1):P0}   ·   Esc to stop"; });
         }
         if (verb == "Extracting" && !target.EndsWith(".zip")) Status.Text = verb + "…   ·   Esc to stop";
+        var busy = Jobs.Start();
         Task.Run(() => job(Say, cts.Token)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
+            using var idle = busy;
             _zipCts = null; cts.Dispose();
             if (t.Exception != null || t.IsCanceled)
             {
                 try { if (File.Exists(target)) File.Delete(target); else if (Directory.Exists(target)) Directory.Delete(target, true); } catch { }
                 var why = t.Exception?.GetBaseException();
                 if (why is OperationCanceledException || t.IsCanceled) Flash("Stopped. Nothing was kept.");
-                else { MessageBox.Show(this, why?.Message ?? "It didn't work.", "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); UpdateStatus(); }
+                else { JobWindow.Warn(this, why?.Message ?? "It didn't work."); UpdateStatus(); }
                 return;
             }
             foreach (var tab in _tabs)
-                if (string.Equals(tab.Current, dir, StringComparison.OrdinalIgnoreCase)) { tab.SelectAfterLoad = new HashSet<string>(new[] { target }, StringComparer.OrdinalIgnoreCase); LoadTab(tab); }
+                if (string.Equals(tab.Current, dir, StringComparison.OrdinalIgnoreCase)) { tab.SelectAfterLoad = new HashSet<string>(new[] { target }, StringComparer.OrdinalIgnoreCase); ReloadAfterOp(tab); }
             Flash(done + Path.GetFileName(target));
         }));
     }

@@ -73,7 +73,7 @@ public static class SingleInstance
         if (what == null) return false;
         AllowSetForegroundWindow(pid);
         bool sent = PostMessageW(h, Message, (IntPtr)what.Value, IntPtr.Zero);
-        if (what == Close) { try { using var p = Process.GetProcessById(pid); p.WaitForExit(5000); } catch { } return false; }
+        if (what == Close) { try { using var p = Process.GetProcessById(pid); return !p.WaitForExit(5000); } catch { return false; } }   // still there: it is finishing changes, and two windows would overwrite each other's undo log
         return sent;   // not delivered (it is closing right now): open normally
     }
 

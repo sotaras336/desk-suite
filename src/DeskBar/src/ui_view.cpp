@@ -154,6 +154,18 @@ Sz Label::MeasureContent(Sz avail) {
 }
 void Label::PaintContent(Gfx& g) { g.Text(text, {rc.l + pad.l, rc.t + pad.t, rc.r - pad.r, rc.b - pad.b}, font, col, ta, tva, wrap); }
 void Glyph::PaintContent(Gfx& g) { g.Glyph(ch, rc, size, col); }
+void BattGlyph::PaintContent(Gfx& g) {
+    if (!plug) return Glyph::PaintContent(g);
+    float k = size / 16, cx = (rc.l + rc.r) / 2, cy = (rc.t + rc.b) / 2, x = cx - 4.5f * k, right = x + 4 * k, low = cy + 1.5f * k;
+    // the battery drawn in two pieces, leaving the plug's corner clear (no backing colour needed on a see-through bar)
+    g.PushClip({right, rc.t - 4, rc.r + 4, rc.b + 4}); Glyph::PaintContent(g); g.PopClip();
+    g.PushClip({rc.l - 4, low, right, rc.b + 4}); Glyph::PaintContent(g); g.PopClip();
+    D2D1_COLOR_F white = Col(K::White);
+    g.FillC({x - 2 * k, cy - 7.5f * k, x - 0.8f * k, cy - 4.5f * k}, white);          // two prongs
+    g.FillC({x + 0.8f * k, cy - 7.5f * k, x + 2 * k, cy - 4.5f * k}, white);
+    g.FillC({x - 3 * k, cy - 5 * k, x + 3 * k, cy - 1.5f * k}, white, 1.5f * k);      // body
+    g.FillC({x - 0.6f * k, cy - 2 * k, x + 0.6f * k, cy + 1 * k}, white);             // cord
+}
 void Pic::PaintContent(Gfx& g) {
     ImgP im = provider ? provider((int)std::lround(std::min(rc.w(), rc.h()) * g.scale)) : img;
     if (im) g.Image(*im, rc, opacityImg);

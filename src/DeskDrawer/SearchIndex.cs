@@ -176,7 +176,7 @@ public sealed unsafe class SharedIndex : IDisposable
         cut.Add(_lowBytes); int found = 0;
         foreach (int a in order)
         {
-            var needle = tb[a]; if (needle.Length < 2) continue;
+            var needle = tb[a];
             var parts = new List<(uint, double)>[cut.Count - 1];
             void Scan(int s)
             {
@@ -207,7 +207,7 @@ public sealed unsafe class SharedIndex : IDisposable
                 catch (AggregateException ex) when (ex.InnerExceptions.All(e => e is OperationCanceledException)) { throw new OperationCanceledException(ct); }
             }
             foreach (var part in parts) if (part != null) foreach (var (ei, sc) in part) hits.TryAdd(ei, sc);
-            if (toks.Length == 1 || hits.Count >= 30 || found >= 2_000_000) break;   // one pass is enough unless a word only exists in a folder name above the file
+            if (toks.Length == 1 || found >= 2_000_000) break;   // a pass per word: a file can have any of them only in a folder name above it ("invoices 2024" = Invoices\2024.pdf)
         }
         var top = hits.OrderByDescending(h => h.Value).Take(Math.Max(keep, 600)).Select(h => (Id: (int)h.Key, Score: h.Value)).ToList();
         for (int k = 0; k < top.Count; k++)   // the best by name, then where they live decides (your own folders before Windows and AppData)

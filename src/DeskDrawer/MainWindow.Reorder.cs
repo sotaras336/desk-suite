@@ -13,23 +13,28 @@ public partial class MainWindow
     private const string QuickFormat = "DeskDrawer.QuickItem";
     private const string TopFormat = "DeskDrawer.SidebarItem";
     private bool _qTop;
-    private TreeViewItem? _qItem; private Point _qStart; private InsertLine? _qLine; private bool _qMoving;
+    private TreeViewItem? _qItem, _pressed; private Point _qStart; private InsertLine? _qLine; private bool _qMoving;
 
     private bool IsQuickChild(TreeViewItem it) => _quick != null && ItemsControl.ItemsControlFromItemContainer(it) == _quick && it.Tag is string p && p != Placeholder;
 
     /// Pressing a pinned folder waits: it is opened on release if you did not drag (selecting on the press would open it at the start of every drag).
     private bool IsTopEntry(TreeViewItem it) => ItemsControl.ItemsControlFromItemContainer(it) == Tree && it.Tag is string;
 
+    /// The pressed pin or entry lights up at once: it only opens on release, and until then nothing showed that the press had been taken.
+    private void Press(TreeViewItem? it) { _pressed?.ClearValue(TreePress.DownProperty); _pressed = it; it?.SetValue(TreePress.DownProperty, true); }
+    private void Tree_Leave(object s, MouseEventArgs e) => Press(null);
+
     private bool QuickDown(MouseButtonEventArgs e)
     {
-        _qItem = null;
+        _qItem = null; Press(null);
         if (OnTreeArrow(e.OriginalSource) || TreeItemOf(e.OriginalSource) is not { } it || !(IsQuickChild(it) || IsTopEntry(it))) return false;
-        _qTop = IsTopEntry(it); _qItem = it; _qStart = e.GetPosition(Tree); _treeReclick = null; e.Handled = true; return true;
+        if (e.ClickCount % 2 == 0 && it.HasItems) { it.IsExpanded = !it.IsExpanded; _treeReclick = null; e.Handled = true; return true; }   // the double-click the tree would have acted on, had we not taken the press
+        Press(it); _qTop = IsTopEntry(it); _qItem = it; _qStart = e.GetPosition(Tree); _treeReclick = null; e.Handled = true; return true;
     }
 
     private bool QuickUp(MouseButtonEventArgs e)
     {
-        var it = _qItem; _qItem = null; if (it == null) return false;
+        Press(null); var it = _qItem; _qItem = null; if (it == null) return false;
         if (TreeItemOf(e.OriginalSource) == it && it.Tag is string path)
         {
             it.Focus();
@@ -41,10 +46,11 @@ public partial class MainWindow
 
     private void Tree_Move(object s, MouseEventArgs e)
     {
+        if (_pressed != null && (e.LeftButton != MouseButtonState.Pressed || TreeItemOf(e.OriginalSource) != _pressed)) Press(null);
         if (_qItem is not { } it || e.LeftButton != MouseButtonState.Pressed) return;
         var p = e.GetPosition(Tree);
         if (Math.Abs(p.X - _qStart.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(p.Y - _qStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-        _qItem = null;
+        _qItem = null; Press(null);
         try { DragDrop.DoDragDrop(Tree, new DataObject(_qTop ? TopFormat : QuickFormat, (string)it.Tag), DragDropEffects.Move); }   // Esc cancels, as in any drag
         finally { ShowQuickLine(null, false); }
         e.Handled = true;
@@ -143,4 +149,12 @@ public partial class MainWindow
         public void Set(double x1, double x2, double y) { if (_x1 == x1 && _x2 == x2 && _y == y) return; _x1 = x1; _x2 = x2; _y = y; InvalidateVisual(); }
         protected override void OnRender(DrawingContext dc) => dc.DrawLine(_pen, new Point(_x1, _y), new Point(_x2, _y));
     }
+}
+
+/// A sidebar row that is being pressed (App.xaml draws it like a selected one).
+public static class TreePress
+{
+    public static readonly DependencyProperty DownProperty = DependencyProperty.RegisterAttached("Down", typeof(bool), typeof(TreePress));
+    public static bool GetDown(DependencyObject d) => (bool)d.GetValue(DownProperty);
+    public static void SetDown(DependencyObject d, bool value) => d.SetValue(DownProperty, value);
 }

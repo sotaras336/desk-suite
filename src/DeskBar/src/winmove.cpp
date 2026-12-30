@@ -5,7 +5,7 @@
 void GuardsUpdate();   // below: where the touch-guard strips go
 
 // Window helpers: snap a dragged window onto one screen, send to the other screen, and rescue windows when a screen is unplugged.
-extern std::atomic<uint64_t> g_lastClaimAt; extern std::atomic<long long> g_lastClaimPt; void ReRegisterTouchAll();
+void ReRegisterTouchAll();
 namespace {
 RECT VisibleRect(HWND h) { RECT r{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r); return r; }
 int W(const RECT& r) { return r.right - r.left; } int H(const RECT& r) { return r.bottom - r.top; }
@@ -36,6 +36,16 @@ RECT Proportional(const RECT& r, const RECT& fw, const RECT& tw) {   // same pla
 //  - hanging across two screens: it moves fully onto the screen with most of it; moved to a different screen: it keeps the same size
 //  - RELATIVE to that screen. Hold Alt while releasing to leave it exactly where it is. Snapped / maximised windows are left alone.
 struct Start { RECT rect; HMONITOR mon; RECT work; }; std::map<HWND, Start> g_starts; std::map<HWND, WINDOWPLACEMENT> g_keepMax;
+// Pulling or lifting a window out from under the bar stops after 3 times in 30 s: the limit is for a window that fights back by itself. One the user has just dragged starts afresh.
+typedef std::map<HWND, std::pair<uint64_t, int>> Tries; Tries g_pulls, g_lifts;   // tick thread only
+std::atomic<HWND> g_dragged{nullptr};   // set by the move/size hook thread when a drag ends, taken by the tick
+bool TryAllowed(Tries& t, HWND h, uint64_t now) {
+    if (t.size() > 64) std::erase_if(t, [](auto& kv) { return !IsWindow(kv.first); });
+    auto& v = t[h]; if (now - v.first > 30000) v = {now, 0};
+    if (v.second >= 3) return false;
+    v.second++; return true;
+}
+void ForgetDragged() { if (HWND d = g_dragged.exchange(nullptr)) { g_pulls.erase(d); g_lifts.erase(d); } }
 static void AnimateNow(HWND h, const RECT from, const RECT to) {   // a short ease so the window visibly slides into place
     const int steps = 7;
     for (int i = 1; i <= steps; i++) {
@@ -97,7 +107,6 @@ std::atomic<HWND> g_anyGuard{nullptr};   // one live guard strip, for the move/s
 enum GuardWhy { kGuardKeep = 0, kGuardSlipped, kGuardScreens, kGuardSettled, kGuardRoutine, kGuardWoke, kGuardTest };
 std::atomic<int> g_guardRenew{kGuardKeep};
 std::atomic<uint64_t> g_guardTouch{0};   // last time Windows asked the strip about a finger (WM_TOUCHHITTESTING) and it claimed it
-struct GuardHit { uint64_t at = 0; bool sig = false, supp = false, dev = false, away = false; int type = 0; POINT p{}, c{}; } g_lastGuard;   // the strip's last decision, for the log when a touch still got through
 void CALLBACK OnLocation(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG child, DWORD, DWORD) {
     if (obj != OBJID_WINDOW || child != 0 || !h || GetAncestor(h, GA_ROOT) != h) return;
     if (!IsZoomed(h) || IsIconic(h) || !IsAppWindow(h)) { g_maxMon.erase(h); g_maxMoved.erase(h); return; }
@@ -124,7 +133,6 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
         std::erase_if(g_starts, [](auto& kv) { return !IsWindow(kv.first); }); std::erase_if(g_keepMax, [](auto& kv) { return !IsWindow(kv.first); });
         // A finger on the bar's top edge gets re-targeted by Windows to the window above (its bottom resize edge). Cancel that resize (Esc puts the size back) and replay the tap onto the bar.
         POINT p; HMONITOR pm; MONITORINFO pi{sizeof pi};
-        { RECT wr = VisibleRect(h); GetCursorPos(&p); Log(L"movesize start: %s win=%d,%d,%d,%d cursor=%d,%d", ClassOf(h).c_str(), (int)wr.left, (int)wr.top, (int)wr.right, (int)wr.bottom, (int)p.x, (int)p.y); }
         // Find the bar under the finger by its own rect: Windows' work area can lose the bar's strip (a full-screen window), and then the old
         // "below the work area" test missed, so the tap became a cancelled resize of the maximized window instead of reaching the bar.
         // A finger is wider than the bar's edge: its touch point can land a few px ABOVE the bar, in the maximized window's bottom resize band. For a maximized
@@ -137,37 +145,8 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
         if (bar || ((pm = MonitorFromPoint(p, MONITOR_DEFAULTTONULL)) && GetMonitorInfoW(pm, &pi) && p.y >= pi.rcWork.bottom && p.y < pi.rcMonitor.bottom)) {
             // a maximized window that draws its own frame (Chrome) restores itself as the drag starts: Esc alone left it restored, so put it back at the drag's end
             if (IsZoomed(h)) { WINDOWPLACEMENT wp{sizeof wp}; GetWindowPlacement(h, &wp); g_keepMax[h] = wp; }
-            { DWORD wp = 0; GetWindowThreadProcessId(h, &wp); Log(L"edge drag on the bar cancelled, tap passed to the bar: %s in %s (zoomed %d, fills screen %d, touch %d)", ClassOf(h).c_str(), FileNameOf(ExePathOfPid(wp)).c_str(), (int)IsZoomed(h), (int)fills, (int)touch); }   // the app's name: Chrome_WidgetWin_1 is every Chromium/Electron app
-            {   // what Windows sees under the finger right now: which window is on top there, is the guard up and above the app, and what the app itself calls that spot
-                HWND top = WindowFromPoint(p); DWORD_PTR ht = 0; SendMessageTimeoutW(h, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y), SMTO_ABORTIFHUNG, 100, &ht);
-                HWND gd = g_anyGuard.load(); RECT gr{}; if (gd) GetWindowRect(gd, &gr);   // not g_guards: that map belongs to the guard thread, this hook runs on its own
-                bool above = false; for (HWND w = gd; w; w = GetWindow(w, GW_HWNDNEXT)) if (w == h) { above = true; break; }
-                RECT hr; GetWindowRect(h, &hr);
-                Log(L"  under the finger: top window %s; the app calls the spot %d (15 = bottom border, 1 = inside); guard %s at %d,%d,%d,%d, %s the app; app window %d,%d,%d,%d, topmost %d",
-                    top ? ClassOf(top).c_str() : L"none", (int)ht, gd ? (IsWindowVisible(gd) ? L"visible" : L"HIDDEN") : L"MISSING", (int)gr.left, (int)gr.top, (int)gr.right, (int)gr.bottom, above ? L"above" : L"BELOW",
-                    (int)hr.left, (int)hr.top, (int)hr.right, (int)hr.bottom, (int)((GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0));
-            }
-            { auto& g = g_lastGuard; Log(L"  the guard strip let it through? last finger it claimed %llu ms ago; its last hit test %llu ms ago at %d,%d (cursor %d,%d): sig %d suppressed %d device %d(type %d) away %d", GetTickCount64() - g_guardTouch.load(), GetTickCount64() - g.at, (int)g.p.x, (int)g.p.y, (int)g.c.x, (int)g.c.y, (int)g.sig, (int)g.supp, (int)g.dev, g.type, (int)g.away); }
-            {   // where the finger really was (the cursor is Windows' adjusted point), what was in front, and whether the touch keyboard's full-screen layer was showing
-                HWND fg = GetForegroundWindow(); DWORD fp = 0; if (fg) GetWindowThreadProcessId(fg, &fp);
-                HWND tih = FindWindowW(L"Windows.UI.Core.CoreWindow", L"Windows Input Experience"); int cl = -1; if (tih) DwmGetWindowAttribute(tih, DWMWA_CLOAKED, &cl, sizeof cl);
-                Log(L"  fingers on the screen:%s; front window %s in %s; touch keyboard layer %s", TouchDownsText(3000).c_str(), fg ? ClassOf(fg).c_str() : L"none", FileNameOf(ExePathOfPid(fp)).c_str(), !tih ? L"absent" : cl ? L"hidden" : L"SHOWING");
-                POINT dp; if (LastTouchDown(dp)) {   // every window at the spot the finger came down, top first (visible or not): which one Windows may have given it to
-                    ws z; int n = 0; RECT wr;
-                    for (HWND w = GetTopWindow(nullptr); w && n < 8; w = GetWindow(w, GW_HWNDNEXT)) if (GetWindowRect(w, &wr) && PtInRect(&wr, dp)) {
-                        DWORD wp = 0; GetWindowThreadProcessId(w, &wp); int wc = 0; DwmGetWindowAttribute(w, DWMWA_CLOAKED, &wc, sizeof wc); bool v = IsWindowVisible(w);
-                        if (!v && ClassOf(w) != L"Shell_TrayWnd") continue;
-                        z += Fmt(L" [%s in %s at %d,%d,%d,%d%s%s]", ClassOf(w).c_str(), FileNameOf(ExePathOfPid(wp)).c_str(), (int)wr.left, (int)wr.top, (int)wr.right, (int)wr.bottom, v ? L"" : L" hidden", wc ? L" cloaked" : L""); n++; }
-                    Log(L"  windows at %d,%d, top first:%s", (int)dp.x, (int)dp.y, z.c_str());
-                }
-            }
-            {   // DeskBar's own state, which a restart resets and nothing outside can see (2026-11-27: a restart stopped a burst that an Explorer restart did not)
-                RECT cl{}; GetClipCursor(&cl); long long cp = g_lastClaimPt.load(); GUITHREADINFO gi{sizeof gi}; GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gi);
-                Log(L"  DeskBar state: cursor clip %d,%d,%d,%d; a DeskBar window last claimed a finger %llu ms ago at %d,%d; app thread capture %s, moving/sizing %d",
-                    (int)cl.left, (int)cl.top, (int)cl.right, (int)cl.bottom, GetTickCount64() - g_lastClaimAt.load(), (int)(cp >> 32), (int)(int32_t)(cp & 0xFFFFFFFF),
-                    gi.hwndCapture ? ClassOf(gi.hwndCapture).c_str() : L"none", (int)((gi.flags & GUI_INMOVESIZE) != 0));
-                if (touch) UiPost([] { ReRegisterTouchAll(); });
-            }
+            Log(L"edge drag on the bar cancelled, tap passed to the bar (zoomed %d, fills screen %d, touch %d)", (int)IsZoomed(h), (int)fills, (int)touch);
+            if (touch) UiPost([] { ReRegisterTouchAll(); });
             if (touch && !TouchEdgeClass(ClassOf(h))) { ws c = ClassOf(h); bool added; { std::lock_guard<std::mutex> l(g_learnMu); added = g_learned.insert(c).second; } if (added) { Log(L"touch guard: %s took a finger for a resize although it said it has no edge there, always guarded from now on", c.c_str()); GuardsSoon(); } }
             g_guardRenew = kGuardSlipped;   // the strip was there and still missed it: make it afresh, the way restarting DeskBar did (the bug came back after reboots and went away on a restart)
             if (!bar) bar = WindowFromPoint(p); SendKeys({VK_ESCAPE}); DWORD pid = 0; if (bar) GetWindowThreadProcessId(bar, &pid);
@@ -182,8 +161,9 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
                 WINDOWPLACEMENT wp{sizeof wp}; GetWindowPlacement(h, &wp); g_keepMax[h] = wp;
                 SendKeys({VK_ESCAPE}); Log(L"resize of maximized %s cancelled", ClassOf(h).c_str()); return; }
         }
-        HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(m, &mi); g_starts[h] = {VisibleRect(h), m, mi.rcWork}; return; }
+        HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(m, &mi); g_starts[h] = {VisibleRect(h), m, mi.rcWork}; SnapDragStart(h); return; }
     if (ev != EVENT_SYSTEM_MOVESIZEEND) return;
+    g_dragged = h;
     if (auto k = g_keepMax.find(h); k != g_keepMax.end()) {
         WINDOWPLACEMENT wp = k->second; g_keepMax.erase(k);
         std::thread([h, wp] { for (int i = 0; i < 4; i++) { if (!IsWindow(h)) return; if (!IsZoomed(h)) { SetWindowPlacement(h, &wp); Log(L"re-maximized after cancelled resize"); } Sleep(100); }
@@ -191,6 +171,7 @@ void CALLBACK OnMoveSize(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD,
         return;
     }
     auto it = g_starts.find(h); if (it == g_starts.end()) return; Start st = it->second; g_starts.erase(it);
+    if (SnapDrop(h)) return;   // dropped on a snap layout zone: that was its one move
     if (!S.snapOnRelease && !S.keepSizeRatio) return; if (GetAsyncKeyState(VK_MENU) & 0x8000) return;
     if (!IsAppWindow(h) || IsZoomed(h) || IsIconic(h)) return;
     typedef BOOL(WINAPI * Arr)(HWND); static Arr arranged = (Arr)GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged"); if (arranged && arranged(h)) return;
@@ -277,7 +258,7 @@ void OnScreensChanged() {
     if (!removed.empty()) {
         const Mon* home = &mons[0]; for (auto& m : mons) if (DisplayInfoFor(m.device).internal) home = &m;
         for (auto& [h, spot] : std::map<HWND, Spot>(g_spots)) {
-            if (!removed.count(spot.screen) || !IsWindow(h)) continue;
+            if (!removed.count(spot.screen) || !IsWindow(h) || IsIconic(h)) continue;   // moving a minimized window shows a stray title bar
             if (spot.max) { g_displaced[h] = {spot, VisibleRect(h)}; continue; }
             if (IsZoomed(h)) ShowWindow(h, SW_RESTORE); SetVisibleRect(h, SpotRect(spot, home->work)); g_displaced[h] = {spot, VisibleRect(h)};
         }
@@ -295,6 +276,18 @@ void OnScreensChanged() {
 }
 }
 
+void MoveWindowVisible(HWND h, const RECT& visible) {
+    auto dpi = [](HMONITOR m) { UINT x = 96, y = 96; GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &x, &y); return x; };
+    if (dpi(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)) == dpi(MonitorFromRect(&visible, MONITOR_DEFAULTTONEAREST))) { SetVisibleRect(h, visible); return; }
+    // Other scaling on arrival: the app resizes itself to its own idea of the size and its invisible border changes. So it is moved, and once it has answered
+    // (waited for on a thread of its own, never the bar's) the border is measured again and the rect set once more.
+    std::thread([h, visible] {
+        for (int i = 0; i < 2 && IsWindow(h) && !IsHungAppWindow(h); i++) {
+            RECT o; GetWindowRect(h, &o); RECT v = VisibleRect(h); int l = v.left - o.left, t = v.top - o.top, r = o.right - v.right, b = o.bottom - v.bottom;
+            SetWindowPos(h, nullptr, visible.left - l, visible.top - t, W(visible) + l + r, H(visible) + t + b, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+    }).detach();
+}
 void SendToNextScreen(HWND h) {
     if (IsHungAppWindow(h)) return;
     auto mons = Monitors(); if (mons.size() < 2) return; HMONITOR cur = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); size_t i = 0; for (size_t k = 0; k < mons.size(); k++) if (mons[k].h == cur) i = k;
@@ -308,12 +301,8 @@ void SendToNextScreen(HWND h) {
 bool LiftSliver(HWND h, const RECT& r, const MONITORINFO& mi) {
     if (!Sliver(r, mi.rcWork, mi.rcMonitor)) return false;
     // A window that will not stay lifted (a minimum size, an app that puts itself back) was moved every second, for ever: visible jitter and a log line each time.
-    // The same window is lifted at most 3 times in 30 s; after that it is left where it is until it has been fine for a while.
-    static std::map<HWND, std::pair<uint64_t, int>> tries; uint64_t now = Now();
-    if (tries.size() > 64) std::erase_if(tries, [](auto& kv) { return !IsWindow(kv.first); });
-    auto& tr = tries[h]; if (now - tr.first > 30000) tr = {now, 0};
-    if (tr.second >= 3) return true;   // counted as handled: the caller must not pull it back over the bar either
-    tr.second++;
+    // The same window is lifted at most 3 times in 30 s; after that it is left where it is until the 30 s are over or the user drags it.
+    if (!TryAllowed(g_lifts, h, Now())) return true;   // counted as handled: the caller must not pull it back over the bar either
     RECT c = LiftedRect(r, mi.rcWork);
     wchar_t t[80] = L""; GetWindowTextW(h, t, 80); DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
     Log(L"window hidden under the bar (top %d px above it), lifted: %s \"%s\" %s at %d,%d,%d,%d%s", (int)(mi.rcWork.bottom - r.top), ClassOf(h).c_str(), t, FileNameOf(ExePathOfPid(pid)).c_str(), (int)r.left, (int)r.top, (int)r.right, (int)r.bottom, GetForegroundWindow() == h ? L"" : L" (not the front window)");
@@ -330,6 +319,7 @@ void LiftHiddenWindows() {   // every window, about once a second
     }
 }
 void ClampForeground() {
+    ForgetDragged();
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) return;
     HWND h = GetForegroundWindow(); if (!h || !IsAppWindow(h) || IsZoomed(h) || IsIconic(h)) return;
     GUITHREADINFO gi{sizeof gi}; if (GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gi) && (gi.flags & GUI_INMOVESIZE)) return;   // still being dragged
@@ -341,12 +331,8 @@ void ClampForeground() {
     typedef BOOL(WINAPI * Arr)(HWND); static Arr arranged = (Arr)GetProcAddress(GetModuleHandleW(L"user32.dll"), "IsWindowArranged"); if (arranged && arranged(h)) return;   // snapped by Windows: it fits it to the work area itself
     // A window that will not stay pulled back (an installer dialog with a fixed size, an app that puts itself back) was pulled 4 times a second for ever:
     // real log 2026-12-19 16:21-16:23, 387 times on the Razer installer's dialog, the same minutes as the whole-PC lag. At most 3 pulls per window in 30 s,
-    // then it is left alone until it has stayed fine for a while.
-    static std::map<HWND, std::pair<uint64_t, int>> pulls; uint64_t now = Now();
-    if (pulls.size() > 64) std::erase_if(pulls, [](auto& kv) { return !IsWindow(kv.first); });
-    auto& pl = pulls[h]; if (now - pl.first > 30000) pl = {now, 0};
-    if (pl.second >= 3) return;
-    pl.second++;
+    // then it is left alone until the 30 s are over or the user drags it.
+    if (!TryAllowed(g_pulls, h, Now())) return;
     Log(L"window overlapped the bar by %d px, pulled back: %s", (int)(r.bottom - mi.rcWork.bottom), ClassOf(h).c_str());
     RECT c = r; c.bottom = mi.rcWork.bottom; SetVisibleRect(h, c);
 }
@@ -400,7 +386,6 @@ LRESULT CALLBACK GuardProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         INPUT_MESSAGE_SOURCE src{}; bool dev = GetCurrentInputMessageSource(&src) && (src.deviceType == IMDT_TOUCH || src.deviceType == IMDT_PEN);
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}, c{}; GetCursorPos(&c); bool away = abs(p.x - c.x) > 8 || abs(p.y - c.y) > 8;
         bool touch = GuardClaims(sig, supp, dev, away, GetTickCount64() - g_guardTouch);
-        g_lastGuard = {GetTickCount64(), sig, supp, dev, away, (int)src.deviceType, p, c};
         return touch || MaxEdgeUnder(h, p) ? HTCLIENT : HTTRANSPARENT; }
     case WM_TOUCHHITTESTING: {
         // Touch is targeted by its own rules: windows registered for touch hit testing (Chrome) are asked about a finger NEAR them and claim it for their
@@ -408,14 +393,11 @@ LRESULT CALLBACK GuardProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // claims every finger that lands on it, with the best score there is.
         // The touch point is moved onto the strip (ClaimTouch): a finger centred just above it otherwise still went to the app at its raw point.
         auto* in = (const TOUCH_HIT_TESTING_INPUT*)l;
-        uint64_t now = GetTickCount64(); if (now - g_guardTouch > 3000) { HWND under = nullptr; for (HWND w = GetWindow(h, GW_HWNDNEXT); w; w = GetWindow(w, GW_HWNDNEXT)) { RECT r; if (IsWindowVisible(w) && GetWindowRect(w, &r) && PtInRect(&r, in->point) && !(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) { under = w; break; } }
-            DWORD up = 0; if (under) GetWindowThreadProcessId(under, &up); Log(L"guard strip took a finger at %d,%d (over %s)", (int)in->point.x, (int)in->point.y, under ? FileNameOf(ExePathOfPid(up)).c_str() : L"nothing"); }
-        g_guardTouch = now;
+        g_guardTouch = GetTickCount64();
         return ClaimTouch(h, l); }
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_LBUTTONDOWN: case WM_LBUTTONUP: {
         HWND bar = (HWND)GetWindowLongPtrW(h, GWLP_USERDATA); if (!bar || !IsWindow(bar)) return 0;
-        if (m == WM_LBUTTONDOWN) Log(L"guard strip took a press at %d,%d (a window's bottom resize edge under it), passed to the bar", GET_X_LPARAM(l), GET_Y_LPARAM(l));
         POINT c{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ClientToScreen(h, &c); ScreenToClient(bar, &c); if (c.y < 1) c.y = 1;
         PostMessageW(bar, m, w, MAKELPARAM(c.x, c.y)); return 0; }
     }
@@ -522,7 +504,6 @@ static int GuardNeed(HWND w, int x, int barTop, int band, UINT dpi, const RECT& 
     g_needMemo[w] = {v, h, now}; return h;
 }
 void GuardsUpdate() {   // UI thread: where the strips should be; the guard thread does the rest
-    static std::map<HWND, ws> said;   // per bar, the last layout put in the log (it is logged only when it changes)
     std::vector<GuardWant> want;
     for (Bar* b : AllBars()) {
         HWND bar = b->hwnd; RECT br; if (!bar || !IsWindowVisible(bar) || !GetWindowRect(bar, &br)) continue;
@@ -538,13 +519,10 @@ void GuardsUpdate() {   // UI thread: where the strips should be; the guard thre
             if (ClassOf(w) == L"Progman" || ClassOf(w) == L"WorkerW") break;   // the desktop: nothing below it matters
         }
         auto pieces = GuardPieces(strip.left, strip.right, tops);
-        ws log; int i = 0;
+        int i = 0;
         for (auto& p : pieces) {
             want.push_back({bar, {p.l, br.top - p.h, p.r, br.top}, i++});
-            DWORD pid = 0; GetWindowThreadProcessId(p.w, &pid); log += Fmt(L" [%s %s, %d-%d, %d px]", FileNameOf(ExePathOfPid(pid)).c_str(), ClassOf(p.w).c_str(), p.l, p.r, p.h);
         }
-        if (log.empty()) log = L" none (no app edge to guard there)";
-        if (said[bar] != log) { said[bar] = log; Log(L"touch guard strips on the bar at %d,%d:%s", (int)br.left, (int)br.top, log.c_str()); }
     }
     GuardsSet(std::move(want));
 }
@@ -673,6 +651,10 @@ bool WinMoveMoreSelfTest(ws& detail) {
     r.push_back({L"send to the other screen", is(Proportional({720, 456, 2160, 1368}, sWork, lgWork), 3360, 258, 4320, 774) && is(Proportional({-100, 0, 3000, 1824}, sWork, lgWork), 2880, 0, 4800, 1032)});
     r.push_back({L"rescued window spot", is(SpotRect({L"x", .25, .25, .5, .5, false}, lgWork), 3360, 258, 4320, 774)});
     r.push_back({L"fit inside", is(FitInside({-50, -50, 150, 150}, {0, 0, 100, 100}), 0, 0, 100, 100) && is(FitInside({90, 90, 140, 140}, {0, 0, 100, 100}), 50, 50, 100, 100)});
+    {   // the pull-back limit: a window fighting back is left after 3, the user's own drag starts it afresh
+        HWND a = (HWND)(INT_PTR)1; bool limit = TryAllowed(g_pulls, a, 1000) && TryAllowed(g_pulls, a, 1001) && TryAllowed(g_pulls, a, 1002) && !TryAllowed(g_pulls, a, 1003);
+        g_dragged = a; ForgetDragged(); r.push_back({L"a dragged window is pulled back again", limit && TryAllowed(g_pulls, a, 1004)}); g_pulls.clear();
+    }
     bool all = true; detail.clear(); for (auto& [n, ok] : r) if (!ok) { all = false; detail += (detail.empty() ? L"failed: " : L", ") + ws(n); }
     if (all) detail = Fmt(L"%d rules", (int)r.size()); return all;
 }

@@ -19,8 +19,14 @@ public static class Log
     /// This run's list came from changes.json.bak because changes.json could not be read.
     public static bool Recovered { get; private set; }
 
+    /// When the list in memory and the file last agreed. The sign-in note's "Turn it off" writes while a window may be open:
+    /// without reading again, that window's next save would drop the note's change from the undo list.
+    private static DateTime _stamp;
+    private static void Refresh() { lock (Gate) if (_entries != null && System.IO.File.Exists(File) && System.IO.File.GetLastWriteTimeUtc(File) != _stamp) _entries = null; }
+
     private static JsonArray Load()
     {
+        _stamp = System.IO.File.GetLastWriteTimeUtc(File);
         if (!System.IO.File.Exists(File)) return new JsonArray();
         string? text = null;
         for (int i = 0; text == null && i < 5; i++) try { text = System.IO.File.ReadAllText(File); } catch (IOException) { Thread.Sleep(100); } catch { break; }   // a moment ago another DeskTune (the one that restarted as administrator) was still writing it
@@ -38,22 +44,48 @@ public static class Log
         Directory.CreateDirectory(Path.GetDirectoryName(File)!);
         try { if (System.IO.File.Exists(File) && JsonNode.Parse(System.IO.File.ReadAllText(File)) is JsonArray) System.IO.File.Copy(File, File + ".bak", true); } catch { }   // only a good file becomes the spare copy
         string tmp = File + ".tmp"; System.IO.File.WriteAllText(tmp, Entries.ToJsonString(new JsonSerializerOptions { WriteIndented = true })); System.IO.File.Move(tmp, File, true);
+        _stamp = System.IO.File.GetLastWriteTimeUtc(File);
     }
 
     /// True if DeskTune has changed this switch and not undone it yet.
     public static bool Touched(string id) { lock (Gate) return Entries.OfType<JsonObject>().Any(e => (string?)e["id"] == id && !(bool)(e["undone"] ?? false)); }
-    public static int Count { get { lock (Gate) return Entries.OfType<JsonObject>().Count(e => !(bool)(e["undone"] ?? false)); } }
+    /// Switches changed, not entries: one that was switched off again after coming back on has two entries.
+    public static int Count { get { lock (Gate) return Entries.OfType<JsonObject>().Where(e => !(bool)(e["undone"] ?? false)).Select(e => (string?)e["id"]).Distinct().Count(); } }
+
+    /// True if an app DeskTune removed hasn't been put back.
+    public static bool TouchedApps { get { lock (Gate) return Entries.OfType<JsonObject>().Any(e => ((string?)e["id"])?.StartsWith("app:") == true && !(bool)(e["undone"] ?? false)); } }
+
+    /// DeskTune switched this off and it is on again (Windows, an update or an app turned it back).
+    public static bool Reverted(Tweak t)
+    {
+        if (t.IsApplied) return false;
+        if (t.Starter) return Touched(t.Id);   // an updater comes back under a new version's name, so the recorded one may be gone
+        HashSet<string> made;
+        lock (Gate) made = Entries.OfType<JsonObject>().Where(e => (string?)e["id"] == t.Id && !(bool)(e["undone"] ?? false))
+            .SelectMany(e => e["steps"]!.AsArray().OfType<JsonObject>()).Where(s => !(bool)(s["undone"] ?? false)).Select(s => s["op"]!.ToJsonString()).ToHashSet();
+        return made.Count > 0 && t.Ops.Any(o => !o.IsApplied && made.Contains(Ref(o).ToJsonString()));
+    }
 
     /// Applies the switch's changes that aren't in effect yet, recording each one before it happens.
     public static void Apply(Tweak t)
     {
+        Refresh();
         var steps = new JsonArray();
         var entry = new JsonObject { ["id"] = t.Id, ["title"] = t.Title, ["when"] = DateTime.Now.ToString("s"), ["steps"] = steps };
-        try
+        foreach (var op in t.Ops.Where(o => !o.IsApplied))
         {
-            foreach (var op in t.Ops.Where(o => !o.IsApplied)) { var before = op.Apply(); steps.Add(new JsonObject { ["op"] = Ref(op), ["before"] = before }); }
+            var step = new JsonObject { ["op"] = Ref(op), ["before"] = op.Read() };
+            try
+            {
+                lock (Gate) { if (steps.Count == 0) Entries.Add(entry); steps.Add(step); Save(); }   // on disk BEFORE the change: DeskTune ending halfway can't lose the undo
+                op.Apply();
+            }
+            catch
+            {
+                lock (Gate) if (!op.IsApplied) { steps.Remove(step); if (steps.Count == 0) Entries.Remove(entry); try { Save(); } catch { } }   // it didn't happen: nothing to undo
+                throw;
+            }
         }
-        finally { if (steps.Count > 0) lock (Gate) { Entries.Add(entry); Save(); } }   // whatever got done is recorded, even if a later step failed
     }
 
     /// Puts back the most recent changes made for this switch. Throws, after trying all of them, if any couldn't be put back.
@@ -70,13 +102,17 @@ public static class Log
     /// put back was never written down, so it showed as still changed. Now every entry gets its turn and the log is always saved.
     private static List<(string Title, string Why)> UndoEntries(Func<JsonObject, bool> which)
     {
+        Refresh();
         List<JsonObject> todo; lock (Gate) todo = Entries.OfType<JsonObject>().Where(e => which(e) && !(bool)(e["undone"] ?? false)).Reverse().ToList();
         var failed = new List<(string, string)>();
         try
         {
             foreach (var e in todo)
+            {
                 try { UndoEntry(e); }
                 catch (Exception ex) { failed.Add(((string?)e["title"] ?? (string?)e["id"] ?? "?", ex.Message)); }
+                lock (Gate) Save();   // after each one, so closing halfway keeps what was already put back
+            }
         }
         finally { lock (Gate) Save(); }
         return failed;
@@ -84,8 +120,12 @@ public static class Log
 
     private static void UndoEntry(JsonObject e)
     {
-        List<JsonObject> steps; lock (Gate) steps = e["steps"]!.AsArray().OfType<JsonObject>().Reverse().ToList();
-        foreach (var s in steps) FromRef(s["op"]!.AsObject()).Restore(s["before"]!);
+        List<JsonObject> steps; lock (Gate) steps = e["steps"]!.AsArray().OfType<JsonObject>().Where(s => !(bool)(s["undone"] ?? false)).Reverse().ToList();
+        var failed = new List<string>();
+        foreach (var s in steps)   // every step gets its turn: one that fails doesn't leave the rest changed
+            try { FromRef(s["op"]!.AsObject()).Restore(s["before"]!); lock (Gate) s["undone"] = true; }   // not put back twice: you may have changed it since
+            catch (Exception ex) { failed.Add(ex.Message); }
+        if (failed.Count > 0) throw new InvalidOperationException(string.Join("; ", failed.Distinct()));
         lock (Gate) { e["undone"] = true; e["undoneWhen"] = DateTime.Now.ToString("s"); }
     }
 
@@ -97,6 +137,7 @@ public static class Log
         StartupOp s => new() { ["type"] = "startup", ["hive"] = s.Hive.ToString(), ["key"] = s.ApprovedKey, ["name"] = s.Name },
         AppStartupOp a => new() { ["type"] = "appstartup", ["key"] = a.Key },
         AppxOp a => new() { ["type"] = "appx", ["package"] = a.Package },
+        TaskOp t => new() { ["type"] = "task", ["path"] = t.TaskPath },
         _ => throw new NotSupportedException(op.GetType().Name),
     };
 
@@ -107,6 +148,7 @@ public static class Log
         "startup" => new StartupOp(Enum.Parse<RegistryHive>((string)r["hive"]!), (string)r["key"]!, (string)r["name"]!),
         "appstartup" => new AppStartupOp((string)r["key"]!),
         "appx" => new AppxOp((string)r["package"]!),
+        "task" => new TaskOp((string)r["path"]!),
         var t => throw new NotSupportedException(t),
     };
 }

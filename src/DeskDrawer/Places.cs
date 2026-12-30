@@ -62,7 +62,7 @@ internal static class Places
         var list = new List<(string, string, bool)>();
         bool top = path == NetTag;
         if (top && _pcs is { } kept && Environment.TickCount64 - kept.At < 120_000) return kept.List;   // Windows itself takes about 30 s to look at the network: the answer is kept for two minutes (Refresh looks again)
-        var root = Item(top ? "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}" : path[NetTag.Length..]) ?? throw new IOException(top ? "Windows can't list the network right now." : "Can't reach " + Title(path) + ". It may be off, or it may need a sign-in: open \\\\" + Title(path) + " from the address bar.");
+        var root = Item(top ? "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}" : path[NetTag.Length..]) ?? throw new IOException(top ? "Windows can't list the network right now." : "Can't reach " + Title(path) + ". It may be off. Press F5 to try again.");
         foreach (var c in Mtp.Children(root))
         {
             string parse = Mtp.NameOf(c, Mtp.DesktopAbsoluteParsing), name = Mtp.NameOf(c, Mtp.Normal);
@@ -78,7 +78,6 @@ internal static class Places
 
     internal sealed record BinRow(string Name, string Key, string From, DateTime Deleted, long Size, bool IsDir);
     private static readonly PropKey DateDeleted = new() { Fmt = new("9B174B33-40FF-11D2-A27E-00C04FC30871"), Pid = 3 };
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? root, uint flags);
 
     private static IShellItem? Bin() => Item("::{645FF040-5081-101B-9F08-00AA002F954E}");
 
@@ -116,22 +115,44 @@ internal static class Places
         return null;
     }
 
-    /// Puts the items back where they came from: the bin's own "undelete" (it asks about a name already taken, like File Explorer). Returns how many it started on.
+    /// The wanted things in the bin (all of them when not said), from one reading of it.
+    internal static Dictionary<string, IShellItem> BinMap(HashSet<string>? wanted = null)
+    {
+        var map = new Dictionary<string, IShellItem>(StringComparer.OrdinalIgnoreCase);
+        if (Bin() is { } bin) foreach (var c in Mtp.Children(bin)) { var k = KeyOf(c); if (wanted == null || wanted.Contains(k)) map[k] = c; }
+        return map;
+    }
+
+    [ComImport, Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemArray { [PreserveSig] int BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv); }   // only the first method is used
+    [DllImport("shell32.dll")] private static extern int SHGetIDListFromObject([MarshalAs(UnmanagedType.IUnknown)] object item, out IntPtr pidl);
+    [DllImport("shell32.dll")] private static extern int SHCreateShellItemArrayFromIDLists(uint count, IntPtr[] pidls, out IShellItemArray array);
+
+    /// Puts these back where they were deleted from; a name that is taken by now is asked about first. Returns how many left the bin.
     internal static int Restore(IEnumerable<string> keys)
     {
-        var want = keys.ToList(); int n = 0;
-        Mtp.Sta(() =>
+        ShellOps.LastError = null;   // none of it left the bin and no error = you said no
+        return FileJob.Restore(keys.ToList(), IntPtr.Zero, Undelete);
+    }
+
+    /// The bin's own "undelete", once for all of them. Returns how many really left the bin: a verb that was started is not an item restored.
+    private static int Undelete(IEnumerable<string> keys)
+    {
+        var want = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Mtp.Sta(() =>
         {
-            foreach (var k in want)
+            var found = BinMap(want); if (found.Count == 0) return 0;
+            var pidls = new List<IntPtr>();
+            try
             {
-                if (BinItem(k) is not { } item) continue;
-                var iid = new Guid("000214E4-0000-0000-C000-000000000046"); var bhid = new Guid("3981E225-F559-11D3-8E3A-00C04F6837D5");   // BHID_SFUIObject
-                if (item.BindToHandler(IntPtr.Zero, ref bhid, ref iid, out var ppv) < 0 || ppv == IntPtr.Zero) continue;
-                if (InvokeVerb(ppv, "undelete")) n++;
+                foreach (var item in found.Values) if (SHGetIDListFromObject(item, out var pidl) >= 0) pidls.Add(pidl);
+                var iid = new Guid("000214E4-0000-0000-C000-000000000046"); var bhid = new Guid("3981E225-F559-11D3-8E3A-00C04F6837D5");   // IContextMenu, BHID_SFUIObject
+                if (pidls.Count > 0 && SHCreateShellItemArrayFromIDLists((uint)pidls.Count, pidls.ToArray(), out var array) >= 0 && array.BindToHandler(IntPtr.Zero, ref bhid, ref iid, out var menu) >= 0 && menu != IntPtr.Zero)
+                    InvokeVerb(menu, "undelete");
             }
-            return 0;
+            finally { foreach (var p in pidls) Marshal.FreeCoTaskMem(p); }
+            return found.Count - BinMap(want).Count;
         });
-        return n;
     }
 
     // IContextMenu: QueryContextMenu then InvokeCommand with a verb, called through the vtable (slots 3 and 4 after IUnknown's three) to avoid a second interface declaration.
@@ -151,12 +172,17 @@ internal static class Places
             var query = Marshal.GetDelegateForFunctionPointer<QueryFn>(Marshal.ReadIntPtr(vtbl, 3 * IntPtr.Size));
             var invoke = Marshal.GetDelegateForFunctionPointer<InvokeFn>(Marshal.ReadIntPtr(vtbl, 4 * IntPtr.Size));
             query(cm, menu, 0, 1, 0x7FFF, 0);   // the verbs must exist before one can be called by name
-            var info = new CmInvoke { Verb = v, Show = 1 }; info.Size = Marshal.SizeOf(info);
+            var info = new CmInvoke { Verb = v, Show = 1, Mask = 0x100 /* CMIC_MASK_NOASYNC: finished when this returns; the thread ends right after */ }; info.Size = Marshal.SizeOf(info);
             return invoke(cm, ref info) >= 0;
         }
         finally { Marshal.FreeHGlobal(v); DestroyMenu(menu); Marshal.Release(cm); }
     }
 
-    /// Empties the bin for good. Windows asks "are you sure?" itself (and shows its own progress for a big bin).
-    internal static bool Empty(IntPtr owner) => SHEmptyRecycleBin(owner, null, 0x4 /* no sound */) >= 0;
+    /// Empties the bin for good, after asking in DeskDrawer's own window.
+    internal static bool Empty(IntPtr owner)
+    {
+        bool ok = FileJob.EmptyBin(owner, out var error);
+        ShellOps.LastError = error;
+        return ok;
+    }
 }

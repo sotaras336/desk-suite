@@ -92,7 +92,7 @@ public partial class MainWindow
         if (!SharedTheme.Separate && DeskSettings.Open("colour")) return;   // one colour for every app: DeskBar's editor is the one editor (ours only when DeskBar isn't running)
         string before = Theme.FullId; bool ok = false;
         // a ready-made colour keeps its exact look until the colour bar is moved; the fade then rides on top of it ("blue:40")
-        string? baseId = Theme.Current.Kind == 0 && !Theme.Current.Id.StartsWith("custom:") ? Theme.Current.Id : null; bool moved = false;
+        string? baseId = (Theme.Current.Kind == 0 && !Theme.Current.Id.StartsWith("custom:")) || Theme.Current.Id == "light" ? Theme.Current.Id : null; bool moved = false;
         var cur = Theme.Current; string? picked = null;   // picked: a ready-made colour, the accent or the wallpaper's
         double startFadeHue = Theme.FadeHue, fadeHue = startFadeHue;
         double hue = cur.Kind != 0 ? 300 : cur.Hue >= 0 ? cur.Hue : 205, t0 = Theme.LightStart(cur);
@@ -205,8 +205,12 @@ public partial class MainWindow
         {
             case "Default": SetDefault(on); break;
             case "TakeOverDialogs": _settings.TakeOverDialogs = on; DialogSwitch.TakeOver = on; break;
+            case "CatchExplorer": _settings.CatchExplorer = on; break;
             case "ShowHidden": if (on != _settings.ShowHidden) ToggleHidden(); break;
-            case "KeepReady": _settings.KeepReady = on; Setup.StartAtSignIn(on); break;
+            case "KeepReady": _settings.KeepReady = on; Setup.StartAtSignIn(on); ApplyPhoneSetting(); break;
+            case "OpenPhone": _settings.OpenPhone = on; ApplyPhoneSetting(); break;
+            case "TickBoxes": if (on != _settings.TickBoxes) ToggleTickBoxes(); break;
+            case "CloudMarks": if (on != _settings.CloudMarks) ToggleCloudMarks(); break;
             case "ScrollSpeed": if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sp)) { _settings.ScrollSpeed = sp; Wheel.Speed = sp; } break;
             case "Gpu": _settings.Gpu = on; break;
             default: return;

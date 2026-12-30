@@ -35,6 +35,9 @@ public static class Updater
     public static bool Busy { get; private set; }
     /// Raised from any thread when Newer, Status or Enabled changed.
     public static event Action? Changed;
+    /// True while the app must not be replaced yet.
+    public static Func<bool>? Hold;
+    const string Waiting = "Waiting for your changes to finish…";
 
     static string? _self;
     static string SelfHash() => _self ??= Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath!))).ToLowerInvariant();
@@ -142,6 +145,8 @@ public static class Updater
             var path = Path.Combine(dir, Asset);   // "setup" in the name makes the exe install itself
             File.WriteAllBytes(path, data);
             LastDownload = path;
+            // the setup closes this copy: not while changes are being made
+            while (Hold?.Invoke() == true) { if (Status != Waiting) { Status = Waiting; Changed?.Invoke(); } await Task.Delay(300); }
             if (!Testing) Process.Start(new ProcessStartInfo(path) { UseShellExecute = false });
             Status = "Updating…"; return true;
         }

@@ -104,6 +104,22 @@ bool LaunchSelfTest(ws& detail) {
         r.push_back({L"menu: nothing lies over a row (a click there reaches the menu)", uncovered});
         if (!uncovered) detail += L"(covered by " + who + L") ";
         if (rows != 3) detail += Fmt(L"(%d rows) ", rows);
+
+        // a list of recent files stays narrow, keeps each file's extension, and its heading is not a row
+        const ws longName = L"a very long file name that goes on and on and on for ever and ever and ever.docx";
+        ws cut = CutMiddle(longName, FText(14), 180);
+        r.push_back({L"menu: a long file name is cut in the middle", cut.size() < longName.size() && cut.starts_with(L"a ve") && cut.ends_with(L".docx") && cut.find(L'\x2026') != ws::npos
+                     && MeasureText(cut, FText(14)).w <= 180 && CutMiddle(L"a.txt", FText(14), 180) == L"a.txt"});
+        ran = -1; items = {{L"Recent", 0, {}, false, false, false, {}, false, true}, {longName, 0xE8A5, [&ran] { ran = 1; }, false, false, false, L"Demet\x2026" L"1123, online", true}};
+        MenuShow(items, {at.x, at.y, at.x, at.y}, true, 1); Pump(30);
+        bool narrow = false;
+        if (Wnd* m = MenuWindow(); m && MenuOpen()) {
+            std::vector<View*> found; for (View* v : m->root->kids) if (v->onClick) found.push_back(v);
+            RECT wr; GetWindowRect(m->hwnd, &wr); narrow = wr.right - wr.left <= (LONG)ceilf(280 * TextScale() * m->scale) && found.size() == 1;
+            if (narrow) { found[0]->onClick(); Pump(40); narrow = ran == 1; }
+        }
+        MenuClose();
+        r.push_back({L"menu: a list of recent files stays narrow", narrow});
     }
 
     for (auto& [name, ok] : r) if (!ok) detail += ws(name) + L"; ";

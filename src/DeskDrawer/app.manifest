@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.0.0.0" name="DeskDrawer.app"/>
+  <!-- LibreOffice's property add-on (propertyhdl.dll) damages memory and takes the app down; this entry keeps it out of this program only (nothing in Windows changes). -->
+  <file name="no-libreoffice-properties.dll">
+    <comClass clsid="{AE424E85-F6DF-4910-A6A9-438797986431}" threadingModel="Both"/>
+  </file>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">

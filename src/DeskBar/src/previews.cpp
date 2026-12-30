@@ -69,10 +69,6 @@ void PeekShow(HWND target, HWND keepAbove) {
     else SetDim(1);
 }
 
-// ---------------- probe: what is on screen when the pointer is not there ----------------
-HWND g_pvHwnd = nullptr;
-bool PtrOverBar() { POINT cp; GetCursorPos(&cp); for (auto* b : AllBars()) { RECT br; if (GetWindowRect(b->hwnd, &br) && PtInRect(&br, cp)) return true; } return false; }
-void PvProbe(const wchar_t*) {}   // test builds log here
 // ---------------- the popup ----------------
 struct PreviewWnd : Wnd {
     PreviewReq req; std::vector<std::pair<HTHUMBNAIL, HWND>> thumbs; std::vector<std::pair<View*, HWND>> wells; HWND fg0 = nullptr, peekFor = nullptr;
@@ -80,16 +76,14 @@ struct PreviewWnd : Wnd {
     PreviewWnd() { noActivate = true; transparent = true; }
     ~PreviewWnd() { if (hideT) UiKillTimer(hideT); if (peekT) UiKillTimer(peekT); if (endPeekT) UiKillTimer(endPeekT); if (watch) UiKillTimer(watch); }
     void Init(POINT at) {
-        Create(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_POPUP, at.x, at.y, 10, 10); g_pvHwnd = hwnd;
+        Create(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, WS_POPUP, at.x, at.y, 10, 10);
         MARGINS mg{-1, -1, -1, -1}; DwmExtendFrameIntoClientArea(hwnd, &mg);
         int round = 2; DwmSetWindowAttribute(hwnd, 33, &round, 4); DWORD border = 0x003D3D3D; DwmSetWindowAttribute(hwnd, 34, &border, 4);
         int dark = CurrentTheme().kind == 2 ? 0 : 1; DwmSetWindowAttribute(hwnd, 20, &dark, 4); int bd = 3; DwmSetWindowAttribute(hwnd, 38 /*SYSTEMBACKDROP_TYPE: transient acrylic*/, &bd, 4);   // the white theme gets light acrylic (its text is dark)
         root->onHover = [this](bool in) { if (in) PreviewCancelHide(); else PreviewHideSoon(); };
         watch = UiTimer(150, [this] {
-            if (!open) { if (IsWindowVisible(hwnd)) PvProbe(L"WATCH: popup visible while open=false"); return; }
-            { POINT cp; GetCursorPos(&cp); RECT pr; GetWindowRect(hwnd, &pr); bool overBar = false; for (auto* b : AllBars()) { RECT br; if (GetWindowRect(b->hwnd, &br) && PtInRect(&br, cp)) overBar = true; }
-              if (!overBar && !PtInRect(&pr, cp)) PvProbe(L"WATCH: popup open, pointer not over bar or popup"); }
-            if (req.touch && GetForegroundWindow() != fg0) { PvProbe(L"close: touch lost foreground"); Close(); return; }
+            if (!open) return;
+            if (req.touch && GetForegroundWindow() != fg0) { Close(); return; }
             // a window shown here was closed from somewhere else (its own X, Alt+F4, the app quitting): its card would stay, blank and still clickable, and a peek of it would leave the screens dimmed
             if (g_peekTarget && !IsWindow(g_peekTarget)) PeekHide();
             static uint64_t asked = 0; for (auto& wl : wells) if (!IsWindow(wl.second) && Now() - asked > 1000) { asked = Now(); Refresh(); break; }
@@ -157,7 +151,6 @@ struct PreviewWnd : Wnd {
         int x = std::clamp((int)(mid.x - pw / 2), (int)mi.rcMonitor.left + (int)(8 * sc), std::max((int)mi.rcMonitor.left + (int)(8 * sc), (int)mi.rcMonitor.right - pw - (int)(8 * sc)));
         int y = (int)(br.top - ph - 8 * sc); if (y < mi.rcMonitor.top) y = (int)(br.bottom + 8 * sc);   // a bar docked at the top: open below it
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW); open = true; Layout(); PaintNow();
-        { RECT bw{}; GetWindowRect(rq.wnd->hwnd, &bw); Log(L"preview placed: popup %d,%d %dx%d (bottom %d) | button %d,%d,%d,%d | bar window %d,%d,%d,%d | monitor bottom %d work bottom %d scale %.2f", x, y, pw, ph, y + ph, (int)br.left, (int)br.top, (int)br.right, (int)br.bottom, (int)bw.left, (int)bw.top, (int)bw.right, (int)bw.bottom, (int)mi.rcMonitor.bottom, (int)mi.rcWork.bottom, sc); }   // where it landed against the bar: a popup that sits on the bar is a bug
         for (auto& wl : wells) {   // thumbnails are drawn by Windows on top of this window
             HTHUMBNAIL th; if (FAILED(DwmRegisterThumbnail(hwnd, wl.second, &th))) continue;
             SIZE src{}; DwmQueryThumbnailSourceSize(th, &src); RECT crop{0, 0, src.cx, src.cy}, outer;
@@ -176,13 +169,12 @@ struct PreviewWnd : Wnd {
 std::unique_ptr<PreviewWnd> g_pv;
 }
 
-void PreviewOpen(const PreviewReq& r, const wchar_t* why) { Log(L"preview open key=%s wins=%d why=%s", r.key.c_str(), (int)r.wins.size(), why); PvProbe(L"open"); if (!g_pv) g_pv = std::make_unique<PreviewWnd>(); if (r.wnd && r.wnd->hwnd) g_pv->Show(r); }
-void PreviewHideSoon() { if (!g_pv || !g_pv->open) return; if (g_pv->hideT) UiKillTimer(g_pv->hideT); g_pv->hideT = UiTimer(300, [] { if (g_pv) { PvProbe(L"close: hide-soon timer"); g_pv->Close(); } }); }
+void PreviewOpen(const PreviewReq& r, const wchar_t* why) { if (!g_pv) g_pv = std::make_unique<PreviewWnd>(); if (r.wnd && r.wnd->hwnd) g_pv->Show(r); }
+void PreviewHideSoon() { if (!g_pv || !g_pv->open) return; if (g_pv->hideT) UiKillTimer(g_pv->hideT); g_pv->hideT = UiTimer(300, [] { if (g_pv) g_pv->Close(); }); }
 void PreviewCancelHide() { if (g_pv && g_pv->hideT) { UiKillTimer(g_pv->hideT); g_pv->hideT = 0; } }
 static unsigned g_closeGen = 0;   // bumped by every explicit close, so a hover open still waiting on its timer knows it was cancelled
-void PreviewClose(const wchar_t* why) { g_closeGen++; if (g_pv && (g_pv->open || IsWindowVisible(g_pv->hwnd))) PvProbe(why); if (g_pv) g_pv->Close(); }
+void PreviewClose(const wchar_t* why) { g_closeGen++; if (g_pv) g_pv->Close(); }
 unsigned PreviewCloseGen() { return g_closeGen; }
 bool PreviewShowingFor(const ws& key) { return g_pv && g_pv->open && (key == L"*" || g_pv->req.key == key); }
 void PreviewSnapshot(const ws& path) { if (g_pv && g_pv->open) g_pv->Snapshot(path); }
 
-void PreviewProbeStart() {}

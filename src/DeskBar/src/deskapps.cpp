@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "app.h"
+#include <unknwn.h>
+#include <winrt/Windows.Foundation.h>   // the toast when an antivirus took DeskDrawer
 
 // Desk 4.0: the suite in one place.
 // - Colours, in %LOCALAPPDATA%\Desk: theme.txt is the theme every app wears; theme-<app>.txt (deskbar, deskmode, deskdrawer, desktune), when present, is that
@@ -18,11 +20,33 @@ ws ThemeOf(const ws& app) { ws own = app.empty() ? ws() : ReadId(ThemePath(app))
 void ThemeSet(const ws& app, const ws& id) { WriteId(ThemePath(ThemesSeparate() ? app : ws()), id); }
 void ThemesSetSeparate(bool on) {   // on: every app starts from the suite's colour, then each can change; off: one colour again (the bar's)
     ws all = ThemeOf(L""); if (all.empty()) all = S.theme.empty() ? ThemeIdNow() : S.theme;
+    if (all.empty()) all = kDefaultTheme;
     if (on) { for (auto* a : kColourApps) WriteId(ThemePath(a), all); }
     else { ws bar = ThemeOf(L"deskbar"); WriteId(ThemePath(L""), bar.empty() ? all : bar); for (auto* a : kColourApps) DeleteFileW(ThemePath(a).c_str()); }
 }
 ws SharedThemeRead() { return ThemeOf(L"deskbar"); }
 void SharedThemeWrite(const ws& id) { ThemeSet(L"deskbar", id); }   // a colour picked in Quick settings
+// No Desk colour was ever chosen: start in Windows' app mode (light or dark), decided once and remembered in theme.txt.
+// The same rule as SharedTheme.First in DeskDrawer and DeskTune, so it doesn't matter which app starts first.
+static bool WindowsAppsLight() {
+    wchar_t t[16]; if (GetEnvironmentVariableW(L"DESK_APPS_LIGHT", t, 16)) return wcscmp(t, L"0") != 0;   // the tests' stand-in for the Windows setting
+    DWORD v = 1, n = sizeof v;   // no value = light, as Windows itself reads it
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS || v != 0;
+}
+void SharedThemeFirst(const ws& barSaved) {
+#ifndef PINK
+    if (FileExists(ThemePath(L"")) || ThemesSeparate()) return;
+    ws id = barSaved;   // DeskBar saves "" until a colour is picked
+    if (id.empty()) {   // DeskDrawer saves its default unasked ("black" up to 4.10): only another colour counts
+        std::string raw; bool ok = false; ws root = DeskDir(); root = root.substr(0, root.find_last_of(L'\\'));
+        if (ReadAll(root + L"\\DeskDrawer\\settings.json", raw)) { Json j = Json::Parse(raw, &ok); if (ok) if (auto t = j.Find(L"Theme")) if (t->t == Json::Str && t->s != L"black" && t->s.rfind(L"dark", 0) != 0) id = t->s; }
+    }
+    if (id.empty()) id = WindowsAppsLight() ? L"light" : L"dark";
+    CreateDirectoryW(DeskDir().c_str(), nullptr);
+    ws tmp = ThemePath(L"") + L"." + std::to_wstring(GetCurrentProcessId()); WriteAtomic(tmp, Narrow(id));
+    if (!MoveFileExW(tmp.c_str(), ThemePath(L"").c_str(), 0)) DeleteFileW(tmp.c_str());   // another app got there first: its answer stands
+#endif
+}
 bool SharedThemeFilesMoved() {   // any thread: did one of the colour files change since the last look? (a file stamp only: the reading and the restart stay on the UI thread)
     static FILETIME last[3]; static bool first = true; bool moved = first; first = false; int i = 0;
     for (auto* app : {L"", L"deskbar", L"deskmode"}) {
@@ -55,6 +79,22 @@ bool DeskDrawerIsDefault() {
 // by hand, or quarantined by an antivirus: Panda did it on 2026-11-25): every folder, drive and Win+E then fails with "Application not found". So while the
 // handler's exe is missing, folders go back to File Explorer (the keys DefaultApp.cs Set(false) removes), and to DeskDrawer again once its exe is back.
 // Returns what it did: 0 nothing, 1 gave folders back to Explorer, 2 asked DeskDrawer to take them again (part of the self-test).
+// DeskDrawer.exe is gone with its folder keys still in place, so nobody uninstalled it: most likely an antivirus. It cannot say so itself, so DeskBar does.
+// If it had just taken a folder from an app (ExplorerCatch.cs), its next start leaves that part off.
+static void ExeVanished() {
+    wchar_t local[MAX_PATH] = L""; GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    ws dir = g_quiet ? DataPath(L"drawer-data") : ws(local) + L"\\DeskDrawer";   // the self-test stays out of the real one
+    WIN32_FILE_ATTRIBUTE_DATA note{}; FILETIME now; GetSystemTimeAsFileTime(&now);
+    auto at = [](FILETIME f) { return (ULONGLONG(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    if (GetFileAttributesExW((dir + L"\\explorer-takeover.txt").c_str(), GetFileExInfoStandard, &note) && at(now) - at(note.ftLastWriteTime) < 10ull * 60 * 10000000) WriteAtomic(dir + L"\\explorer-catch-off.txt", "removed");
+    if (g_quiet) return;
+    std::thread([] {
+        try { winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            ToastShow(L"<toast><visual><binding template='ToastGeneric'><text/><text/></binding></visual></toast>", L"DeskDrawer's program file is gone",
+                      L"An antivirus may have removed it. Folders open in File Explorer until it is back.", L"drawer-gone", false); }
+        catch (winrt::hresult_error const&) {}
+    }).detach();
+}
 static const wchar_t* kWinE = L"Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell\\opennewwindow";
 int FolderHandlerCheck() {
     ws mark = DataPath(L"folders-given-back.txt");   // the DeskDrawer exe whose folders we gave back
@@ -78,8 +118,26 @@ int FolderHandlerCheck() {
         RegDeleteTreeW(k, L"deskdrawer"); RegCloseKey(k);
     }
     RegDeleteTreeW(HKEY_CURRENT_USER, kWinE);
+    // The desktop's Recycle Bin, This PC, Network and Libraries icons and AutoPlay's "Open folder" name the exe too (DefaultApp.cs Places, AutoPlay): the Recycle Bin
+    // icon said "Application not found". Only entries naming DeskDrawer go; "--default on" writes them again.
+    // The same for the "open" and "explore" entries of folders and drives (DefaultApp.cs Verbs).
+    for (auto* key : {L"CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shell\\open", L"CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell\\open", L"CLSID\\{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}\\shell\\open",
+                      L"CLSID\\{031E4825-7B94-4DC3-B131-E946B44C8DD5}\\shell\\open", L"Directory\\shell\\open", L"Directory\\shell\\explore", L"Drive\\shell\\open", L"Drive\\shell\\explore"}) {
+        ws open = ws(L"Software\\Classes\\") + key;
+        wchar_t c[1024]; DWORD cn = sizeof c;
+        if (RegGetValueW(HKEY_CURRENT_USER, (open + L"\\command").c_str(), nullptr, RRF_RT_REG_SZ, nullptr, c, &cn) == ERROR_SUCCESS && ContainsI(c, L"DeskDrawer")) RegDeleteTreeW(HKEY_CURRENT_USER, open.c_str());
+    }
+    const ws play = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\";
+    RegDeleteTreeW(HKEY_CURRENT_USER, (play + L"Handlers\\DeskDrawerOpenFolder").c_str());
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, (play + L"EventHandlers\\StorageOnArrival").c_str(), L"DeskDrawerOpenFolder");
+    for (auto* choice : {L"UserChosenExecuteHandlers\\StorageOnArrival", L"EventHandlersDefaultSelection\\StorageOnArrival"}) {
+        wchar_t c[128]; DWORD cn = sizeof c;
+        if (RegGetValueW(HKEY_CURRENT_USER, (play + choice).c_str(), nullptr, RRF_RT_REG_SZ, nullptr, c, &cn) == ERROR_SUCCESS && EqI(c, L"DeskDrawerOpenFolder"))
+            RegSetKeyValueW(HKEY_CURRENT_USER, (play + choice).c_str(), nullptr, REG_SZ, L"MSOpenFolder", sizeof L"MSOpenFolder");
+    }
     SHChangeNotify(SHCNE_ASSOCCHANGED, 0, nullptr, nullptr);
     WriteAtomic(mark, Narrow(exe));
+    ExeVanished();
     Log(L"folders: %s is missing, folders and Win+E open in File Explorer until it is back", exe.c_str());
     return 1;
 }

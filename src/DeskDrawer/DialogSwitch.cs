@@ -33,7 +33,7 @@ public static partial class DialogSwitch
         if (_chip != null && fg == new WindowInteropHelper(_chip).Handle) return;   // clicking our own button
         if (_picker != null && fg == new WindowInteropHelper(_picker).Handle) return;   // our own picker is in front: leave everything as it is
         if (TakeOver && Taken.Contains(fg)) return;   // already handled (hidden, or answered): no button under it
-        if (IsFileDialog(fg)) { _dialog = fg; if (TakeOver && TryTakeOver(fg)) { Hide(); return; } Show(); } else { if (fg != _dialog) Hide(); Retry(fg, 1); }
+        if (IsFileDialog(fg) && (!TakeOver || IsWindowVisible(fg))) { _dialog = fg; if (TakeOver && TryTakeOver(fg)) { Hide(); return; } Show(); } else { if (fg != _dialog) Hide(); Retry(fg, 1); }
     }
 
     /// The common Save / Open dialog: a #32770 window holding the shell's folder view (DUIViewWndClassName) and a file-name box.

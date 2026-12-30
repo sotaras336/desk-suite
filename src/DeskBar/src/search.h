@@ -11,6 +11,9 @@ ws Shorten(const ws& path);                         // C:\Users\me\x -> ~\x
 ws Ago(FILETIME when);
 std::vector<Result> SearchLocal(const ws& query);   // apps, settings, calc, run box, folders (fast; UI thread)
 void SearchFiles(const ws& query, std::function<void(std::vector<Result>)> cb);   // own file index, latest request wins; cb on the UI thread
+std::vector<Result> StillMatching(const ws& query, std::vector<Result> shown);    // the file results that still fit a longer/changed query, scored for it
+void SearchNetworkPath(const ws& query, std::function<void(std::vector<Result>)> cb);   // what is at \\server\... , looked up off the UI thread; cb there
+ws PlainNumbers(const ws& s, wchar_t decimal, wchar_t group);    // numbers as Windows writes them -> with a plain '.'
 double HabitBoost(const ws& query, RKind kind, const ws& target);
 void HabitRecord(const ws& query, RKind kind, const ws& target);
 void RecordLaunch(const ws& appId);

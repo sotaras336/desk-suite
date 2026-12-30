@@ -83,9 +83,14 @@ public sealed class SettingsWindow : Window
         Action(c, "", "Put everything back", n == 0 ? "Nothing is changed right now." : $"{n} change{(n == 1 ? "" : "s")} made by DeskTune. Undoes all of them.", n == 0 ? null : () => { Close(); _main.UndoAll(); });
         Action(c, "", "Open the change log", "The file that records every change, so it can be undone.", () =>
         { try { if (System.IO.File.Exists(Log.File)) Process.Start("explorer.exe", $"/select,\"{Log.File}\""); else Process.Start("explorer.exe", System.IO.Path.GetDirectoryName(Log.File)!); } catch { } });
+        var s = Card("After sign-in");
+        Switch(s, "\uEA8F", "Tell me at sign-in", "Looks once after you sign in. A small note only if something you switched off is on again.", Watch.Enabled, v => Watch.Enabled = v);
+        Sep(s);
+        Switch(s, "\uE7BA", "Warn when an app adds itself to startup", "A small note soon after, with a button to turn it off. What starts today is not mentioned.", NewStartup.Enabled, v => _ = NewStartup.Set(v));
         var a = Card("Administrator");
         if (Elevation.IsAdmin) Action(a, "", "Running as administrator", "Services and machine-wide switches are unlocked.", null);
-        else Action(a, "", "Unlock services", "Services and machine-wide switches need administrator rights. Restarts DeskTune.", () => { if (Elevation.RestartAsAdmin()) Application.Current.Shutdown(); });
+        else if (!Elevation.CanElevate) Action(a, "", "Needs an administrator account", "This account can't unlock services: DeskTune would change the other account's settings instead of yours.", null);
+        else Action(a, "", "Unlock services", "Services and machine-wide switches need administrator rights. Restarts DeskTune.", _main.UnlockServices);
     }
     void PageUpdates()
     {

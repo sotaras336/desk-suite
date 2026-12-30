@@ -20,12 +20,14 @@ public static class Thumbs
 
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
 
-    private const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_THUMBNAILONLY = 0x8;
+    private const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_ICONONLY = 0x4, SIIGBF_THUMBNAILONLY = 0x8;
     private static readonly HashSet<string> Pictures = new() { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".dng" };
 
     /// Call from an STA thread. Returns null when the shell has nothing.
     public static BitmapSource? Get(string path, int px, int flags = SIIGBF_BIGGERSIZEOK)
     {
+        // an online-only file: OneDrive's own thumbnail or the plain icon, never a picture made from the file (that downloads it)
+        if ((flags & (SIIGBF_THUMBNAILONLY | SIIGBF_ICONONLY)) == 0 && Cloud.IsOnlineOnly(path)) return Get(path, px, flags | SIIGBF_THUMBNAILONLY) ?? Get(path, px, flags | SIIGBF_ICONONLY);
         try
         {
             var iid = typeof(IShellItemImageFactory).GUID;
@@ -40,9 +42,6 @@ public static class Thumbs
         }
         catch { return null; }
     }
-
-    /// An online-only OneDrive file: Windows has no thumbnail for it unless OneDrive made one already, and asking again will not change that (and a video is never downloaded to make one).
-    private static bool CloudOnly(string path) { try { return ((int)File.GetAttributes(path) & 0x400000) != 0; } catch { return false; } }
 
     private static readonly Stack<(FileEntry E, int Px)> Queue = new();
     private static Thread[]? _workers;
@@ -71,7 +70,7 @@ public static class Thumbs
                     if (job.E.ThumbPx >= job.Px) continue;
                     // A real thumbnail or nothing first: asked the plain way, Windows hands back the file-type icon whenever the thumbnail is not ready (busy, OneDrive file), and that icon was kept for good.
                     var bs = Get(job.E.FullPath, job.Px, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY);
-                    if (bs == null && Pictures.Contains(job.E.Ext) && !CloudOnly(job.E.FullPath)) { Thread.Sleep(400); bs = Get(job.E.FullPath, job.Px, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY); }   // a picture should have one: once more
+                    if (bs == null && Pictures.Contains(job.E.Ext) && !Cloud.IsOnlineOnly(job.E.FullPath)) { Thread.Sleep(400); bs = Get(job.E.FullPath, job.Px, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY); }   // a picture should have one: once more
                     bs ??= Get(job.E.FullPath, job.Px); if (bs == null) continue;   // no thumbnail (a folder, a document): the big icon
                     var e = job.E; int p = job.Px;
                     Application.Current?.Dispatcher.BeginInvoke(() => e.SetThumb(bs, p), System.Windows.Threading.DispatcherPriority.Background);

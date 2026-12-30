@@ -55,8 +55,9 @@ public partial class MainWindow
             m.Items.Add(MI(pinned ? "Unpin from Home" : "Pin to Home", "", () => TogglePin(path, !pinned)));
             m.Items.Add(MI("Open in Terminal", "", () => OpenTerminal(path)));
             m.Items.Add(MI("Copy as path", "", () => { try { System.Windows.Clipboard.SetText("\"" + path + "\""); } catch { } }));
-            if (Eject.Can(path)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(path)));
-            m.Items.Add(MI("Properties", "", () => ShellOps.Properties(path, Hwnd)));
+            if (Eject.Can(path)) { m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(path))); if (CardSlots.IsRemovable(path)) CardSlots.Check(path); }   // the card may have left unsaid
+            AddUsageItem(m.Items, path);
+            m.Items.Add(MI("Properties", "", () => PropertiesOf(path)));
             m.Items.Add(new Separator());
             m.Items.Add(MoreMenu(new List<string> { path }, true));
         }
@@ -70,16 +71,18 @@ public partial class MainWindow
         string name = root.TrimEnd('\\');
         var roots = Eject.SameDisk(root);
         foreach (var w in System.Windows.Application.Current.Windows.OfType<MainWindow>().ToList()) w.LeaveDrives(roots);
+        foreach (var r in roots) PropertiesWindow.StopUnder(r);   // a Properties window may still be counting a folder on it
         Flash("Ejecting " + name + "…");
         string? error = await Task.Run(() => Eject.Run(root));
         if (error == null) Flash("It's safe to unplug " + name);
-        else System.Windows.MessageBox.Show(this, error, "DeskDrawer", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+        else JobWindow.Warn(this, error);
     }
 
     private void LeaveDrives(List<string> roots)
     {
-        bool On(string? p) => p != null && roots.Any(r => (IsSearch(p) ? SearchParts(p).Root : p).StartsWith(r, StringComparison.OrdinalIgnoreCase));
+        bool On(string? p) => p != null && roots.Any(r => (IsSearch(p) ? SearchParts(p).Root : IsUsage(p) ? UsageDir(p) : p).StartsWith(r, StringComparison.OrdinalIgnoreCase));
         foreach (var t in _tabs.ToList()) if (On(t.Current)) NavigateTab(t, ThisPcTag, push: false);
+        foreach (var r in roots) StopWatchingForRemoval(r);   // that handle alone would keep a card from being locked
         ResetWatcher(); ResetPeerWatcher();
     }
 

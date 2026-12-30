@@ -98,23 +98,26 @@ struct Ddc : Chan {   // external monitor, VCP 0x10; tuned for slow/finicky LG f
 };
 std::map<ws, std::shared_ptr<Chan>> g_chan; std::mutex g_chanMu;
 }
-void BrightOpen(const Mon& m, std::function<void(bool, int)> cb) {
-    ws dev = m.device;
-    std::thread([dev, cb] {
+static std::pair<bool, int> BrightRefresh(const ws& dev, bool fresh = false) {
         // Known already: read the screen again before answering. The value kept from last time goes stale whenever something else changes the brightness
         // (the keyboard's brightness keys, Windows' automatic brightness, plugging the charger in or out), and the slider then showed the wrong place.
         std::shared_ptr<Chan> have; { std::lock_guard<std::mutex> l(g_chanMu); auto it = g_chan.find(dev); if (it != g_chan.end() && it->second->avail) have = it->second; }
         if (have) {
             int now = have->Read(), v;
+            if (now < 0) { have->Reacquire(); now = have->Read(); }   // a replugged monitor: the old handle answers nothing and the slider showed the old value
             { std::lock_guard<std::mutex> l(have->mu); if (now >= 0 && (have->target < 0 || have->target == have->written)) have->value = now; v = have->value; }   // not while a change of ours is still on its way to the screen
-            UiPost([cb, v] { cb(true, v); }); return;
+            return {!fresh || now >= 0, v};
         }
         bool internal = DisplayInfoFor(dev).internal; std::shared_ptr<Chan> c; if (internal) c = std::make_shared<Internal>(); else c = std::make_shared<Ddc>(dev);
         c->Start(); bool ok = c->avail; int v = c->value;
         { std::lock_guard<std::mutex> l(g_chanMu); auto& slot = g_chan[dev]; if (slot) slot->Stop(); slot = std::move(c); }
-        UiPost([cb, ok, v] { cb(ok, v); });
-    }).detach();
+        return {ok, v};
 }
+void BrightOpen(const Mon& m, std::function<void(bool, int)> cb) {
+    ws dev = m.device;
+    std::thread([dev, cb] { auto [ok, v] = BrightRefresh(dev); UiPost([cb, ok = ok, v = v] { cb(ok, v); }); }).detach();
+}
+bool BrightNow(const ws& dev, int& value, bool fresh) { auto r = BrightRefresh(dev, fresh); value = r.second; return r.first && value >= 0; }
 void BrightSet(const ws& dev, int pct) { std::lock_guard<std::mutex> l(g_chanMu); auto it = g_chan.find(dev); if (it != g_chan.end()) it->second->Set(pct); }
 int BrightRead(const ws& dev) { std::lock_guard<std::mutex> l(g_chanMu); auto it = g_chan.find(dev); return it == g_chan.end() ? -1 : it->second->value; }
 
@@ -153,7 +156,7 @@ void RotationSetLocked(bool locked) {
 namespace {
 const wchar_t* kSaverDll = L"C:\\Windows\\System32\\SettingsHandlers_OneCore_BatterySaver.dll";
 const wchar_t* kSaverId = L"SystemSettings_BatterySaver_LandingPage_OverrideControl";
-std::timed_mutex g_saverMu; void* g_getSetting; std::atomic<int> g_saverLast{-1};
+std::atomic<uint64_t> g_saverBusy{0}; std::timed_mutex g_saverMu; void* g_getSetting; std::atomic<int> g_saverLast{-1};
 void* SaverItem() {
     if (!g_getSetting) { HMODULE m = LoadLibraryW(kSaverDll); g_getSetting = m ? (void*)GetProcAddress(m, "GetSetting") : nullptr; if (!g_getSetting) return nullptr; }
     HSTRING id; WindowsCreateString(kSaverId, (UINT32)wcslen(kSaverId), &id); void* item = nullptr;
@@ -164,8 +167,9 @@ void** Vt(void* o) { return *(void***)o; }
 // Windows' handler can simply never return (2026-12-11, around plug-in + Go max: the battery % stuck for 3 h, then the bar froze opening DeskMode).
 // So it runs on a thread of its own and no caller waits more than 3 s; a stuck call costs only Energy saver until the bar restarts.
 template <class F> int SaverBounded(F f) {
+    if (uint64_t t = g_saverBusy; t && GetTickCount64() - t >= 2500) return -1;   // one is stuck: answer at once (a preset asks 3-4 times and waited ~6 s)
     auto done = std::make_shared<std::promise<int>>(); auto got = done->get_future();
-    std::thread([done, f] { std::unique_lock<std::timed_mutex> lk(g_saverMu, std::chrono::seconds(2)); int r = -1; if (lk) { RoInitialize(RO_INIT_MULTITHREADED); r = f(); RoUninitialize(); } done->set_value(r); }).detach();
+    std::thread([done, f] { std::unique_lock<std::timed_mutex> lk(g_saverMu, std::chrono::seconds(2)); int r = -1; if (lk) { g_saverBusy = GetTickCount64(); RoInitialize(RO_INIT_MULTITHREADED); r = f(); RoUninitialize(); g_saverBusy = 0; } done->set_value(r); }).detach();
     return got.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? got.get() : -1;
 }
 int SaverRead() {
@@ -195,6 +199,12 @@ bool SaverWrite(bool on) {
     }
     ((IUnknown*)item)->Release(); return ok;
 }
+}
+bool SaverStuckSelfTest(ws& detail) {   // once a call is stuck, later ones must answer at once, not wait their own seconds each
+    SaverBounded([] { Sleep(9000); return 1; });
+    uint64_t t0 = GetTickCount64(); for (int i = 0; i < 3; i++) SaverBounded([] { return 1; });
+    uint64_t ms = GetTickCount64() - t0; Sleep(7000); int after = SaverBounded([] { return 1; });
+    detail = Fmt(L"3 calls behind a stuck one took %llu ms; after it returned: %d", ms, after); return ms < 500 && after == 1;
 }
 int EnergySaverIsOn() { int r = SaverBounded([] { return SaverRead(); }); if (r >= 0) g_saverLast = r; return r; }
 int EnergySaverLast() { return g_saverLast; }

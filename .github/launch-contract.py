@@ -102,7 +102,7 @@ check("Desk-Setup.exe -> DeskDrawer --nostart", 'DeskDrawer-Setup.exe"; Paramete
 check("Desk-Setup.exe -> DeskTune --nostart", 'DeskTune-Setup.exe"; Parameters: "--nostart"' in iss and 'a.Contains("--nostart")' in dt["App.xaml.cs"])
 check("Settings > DeskTune > Put everything back -> DeskTune --undoall", 'Launch(DeskAppExe(L"DeskTune"), L"--undoall")' in settingswin and 'a.Contains("--undoall")' in dt["App.xaml.cs"])
 check("Settings > DeskDrawer switches -> DeskDrawer --set key=value (not running)", 'Launch(exe, L"--set " + key + L"=" + value)' in deskapps
-      and 'e.Args[0] == "--set"' in dd["App.xaml.cs"] and 'or "--set")' in dd["Program.cs"])
+      and 'e.Args[0] == "--set"' in dd["App.xaml.cs"] and 'or "--set"' in dd["Program.cs"])
 check("Settings > DeskDrawer switches -> the running DeskDrawer's pipe takes \"--set \" lines", 'ws line = L"--set " + key' in deskapps and 'StartsWith("--set ")' in dd["MainWindow.Undo.cs"])
 check("DeskBar writes to DeskDrawer's own pipe (DeskDrawer-<user>-<session>)",
       'pipe\\\\DeskDrawer-%s-%lu", user, sid)' in deskapps and '"DeskDrawer-" + Environment.UserName + "-" + System.Diagnostics.Process.GetCurrentProcess().SessionId' in dd["Instance.cs"])
@@ -135,7 +135,7 @@ keys = one(r'"([A-Z]{4})"\[i\]', displaymode, "DeskMode's hotkeys")
 listed = "".join(re.findall(r'key\(L"[^"]+", L"([A-Z])"\)', settingswin))
 check("Ctrl+Alt+D / M / B / F: registered keys match the settings page", keys == listed and keys == "DMBF", f"{keys} vs {listed}")
 check("Ctrl+Alt+D opens DeskMode, M Go max, B Go easy, F borderless", "id == 0) UiPost([] { if (Bar* b = BarHere()) OpenDeskModePanel(b); })" in displaymode
-      and "id == 3) ToggleBorderless" in displaymode and "DeskModeGo(id == 1)" in displaymode)
+      and "id == 3)" in displaymode and "ToggleBorderless(fg)" in displaymode and "DeskModeGo(id == 1)" in displaymode)
 check("the hotkeys start with the real taskbar", "DeskModeHotkeysStart();" in appcpp)
 
 fails = 0

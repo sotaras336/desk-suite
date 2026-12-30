@@ -91,8 +91,8 @@ struct NowPlaying : View {
 
 constexpr float kRowH = 86;   // one row of round buttons with their label
 struct QuickPanel::Impl {
-    Tile *wifi, *bt, *studio, *air, *rot, *saver, *night, *hotspot, *cast;
-    Scroll* tiles; View *grid1, *dot1, *dot2; FatSlider *vol, *bright = nullptr; Glyph* volG = nullptr; View* brightRow = nullptr; Glyph *batG, *batFill; Label* batT; Glyph* brightG = nullptr; NowPlaying* media = nullptr; bool mediaRoom = true;
+    Tile *wifi, *bt, *studio, *air, *rot, *saver, *night, *hotspot, *cast, *vpn, *focus;
+    Scroll* tiles; View *grid1, *dot1, *dot2; FatSlider *vol, *bright = nullptr; Glyph* volG = nullptr; View* brightRow = nullptr; Glyph *batG; BattGlyph* batFill; Label* batT; Glyph* brightG = nullptr; NowPlaying* media = nullptr; bool mediaRoom = true;
     ws brightFor; HMONITOR monitor = nullptr; UINT_PTR brightTimer = 0;
     bool tune = false;   // DeskTune is installed: its memory tile sits where Studio effects was
 };
@@ -136,8 +136,12 @@ QuickPanel::QuickPanel() : Flyout(Panel::Quick, 360, true) {
     auto* conn = MkBox(main, Lay::V); conn->bg = SolidB(K::White, 0x12); conn->radius = 18; conn->margin = Thick(0, 0, 0, 12);
     conn->Add(d->wifi); { auto* ln = MkBox(conn); ln->fh = 1; ln->bg = SolidB(K::White, K::CardLine); ln->margin = Thick(58, 0, 14, 0); } conn->Add(d->bt);
     Tile* top[] = {d->air, d->saver, d->night, d->rot, d->hotspot, d->studio, d->cast};
-    Tile* extra[] = {mk(0xE776, L"Accessibility", closeAnd(L"ms-settings:easeofaccess"), closeAnd(L"ms-settings:easeofaccess"), true), mk(0xE7F4, L"Project", win({VK_LWIN, 'P'}), win({VK_LWIN, 'P'}), true), mk(0xE72D, L"Nearby sharing", closeAnd(L"ms-settings:crossdevice"), closeAnd(L"ms-settings:crossdevice"), true),
-                     mk(0xE705, L"VPN", closeAnd(L"ms-settings:network-vpn"), closeAnd(L"ms-settings:network-vpn"), true), mk(0xE823, L"Focus", closeAnd(L"ms-settings:quietmomentshome"), closeAnd(L"ms-settings:quietmomentshome"), true), mk(0xE7F0, L"Live captions", win({VK_LWIN, VK_CONTROL, 'L'}), win({VK_LWIN, VK_CONTROL, 'L'}), true)};
+    auto page = [this](View* (*make)(QuickPanel*)) { return [this, make] { ShowDetail(make(this)); }; };   // a page of the panel, not one of Windows' own
+    d->vpn = mk(0xE705, L"VPN", page(MakeVpnPage), page(MakeVpnPage), true);
+    d->focus = mk(0xE823, L"Focus", page(MakeFocusPage), page(MakeFocusPage), true);
+    Tile* extra[] = {mk(0xE776, L"Accessibility", closeAnd(L"ms-settings:easeofaccess"), closeAnd(L"ms-settings:easeofaccess"), true), mk(0xE7F4, L"Project", page(MakeProjectPage), page(MakeProjectPage), true), mk(0xE72D, L"Nearby sharing", closeAnd(L"ms-settings:crossdevice"), closeAnd(L"ms-settings:crossdevice"), true),
+                     d->vpn, d->focus, mk(0xE7F0, L"Live captions", win({VK_LWIN, VK_CONTROL, 'L'}), win({VK_LWIN, VK_CONTROL, 'L'}), true)};
+    MoreRead();   // read while the panel is being built at start-up, so the first open already shows them right
     d->tiles = main->Add(new Scroll()); auto* content = MkBox(nullptr, Lay::V); d->tiles->content = d->tiles->Add(content);
     d->grid1 = MkBox(content, Lay::Uniform); d->grid1->cols = 4; d->grid1->cellH = kRowH; for (auto* t : top) d->grid1->Add(t); for (auto* t : extra) d->grid1->Add(t);
     // brightness and volume: two fat bars, each with its value inside; the round button beside volume opens the sound page (outputs, mixer)
@@ -160,18 +164,25 @@ QuickPanel::QuickPanel() : Flyout(Panel::Quick, 360, true) {
     { auto* line = MkBox(footBox); line->fh = 1; line->va = Al::Start; line->bg = SolidB(K::White, K::CardLine); }
     auto* bat = MkBox(foot, Lay::H); bat->star = 1; bat->ha = Al::Start; bat->fh = 36; bat->va = Al::Center; bat->hit = true; bat->radius = 4; bat->pad = Thick(6, 0, 8, 0); bat->gap = 8; bat->bgHover = SolidB(K::White, 0x16);
     bat->onClick = [] { ClosePanels(); Launch(L"ms-settings:batterysaver"); };
-    { auto* st = MkBox(bat, Lay::Overlay); st->fw = 20; st->va = Al::Center; d->batFill = MkGlyph(st, 0xEBA0, 16); d->batG = MkGlyph(st, 0xEBA0, 16); d->batT = MkLabel(bat, L"", FText(12)); d->batT->va = Al::Center; }
+    { auto* st = MkBox(bat, Lay::Overlay); st->fw = 20; st->va = Al::Center; d->batFill = st->Add(new BattGlyph(0xEBA0, 16)); d->batG = MkGlyph(st, 0xEBA0, 16); d->batT = MkLabel(bat, L"", FText(12)); d->batT->va = Al::Center; }
     auto* pal = IconBtn(foot, 0xE790, 36, 14, [this] { ShowDetail(MakeThemePage(this)); }); pal->bg = Brush{}; pal->va = Al::Center; pal->ha = Al::End; pal->tip = L"Color";
     auto* set = IconBtn(foot, 0xE713, 36, 14, [] { ClosePanels(); SettingsOpenFromApp(0); }); set->bg = Brush{}; set->va = Al::Center; set->ha = Al::End; set->tip = L"Settings";   // the one Desk settings window
 }
+
+// VPN and Do not disturb are read on workers: the tiles show what was last read at once and change only if Windows says otherwise.
+void QuickPanel::MoreShow() {
+    d->vpn->Set(VpnIsOn()); int v = DndCached(); d->focus->Set(v == 1, v == -1 ? L"Focus unavailable" : L"Focus");
+}
+void QuickPanel::MoreRead() { VpnRefresh([this] { MoreShow(); }); DndRefresh([this] { MoreShow(); }); }
 
 void ThemePreviewEnd(QuickPanel* qp);
 void QuickPanel::OnClose() { Back(); ThemePreviewEnd(this); if (d->brightTimer) { UiKillTimer(d->brightTimer); d->brightTimer = 0; } }   // a colour being tried on the Color page is put back
 void QuickPanel::ShowDetail(View* p, bool ownHeight) {
     // Page to page (each DeskMode press rebuilds its page): swap in place. Going through Back() resized the panel to the main page and back,
-    // two window moves in one go, and the whole panel flickered on every press (sot 2026-12-13).
+    // two window moves in one go, and the whole panel flickered on every press (2026-12-13).
+    float keep = page && typeid(*page) == typeid(*p) ? page->ty : 0;   // the same page rebuilt after a choice stays where it was scrolled
     if (page) { detail->content = nullptr; detail->Remove(page); page = nullptr; } else Back();
-    page = p; detail->content = detail->Add(p); detail->visible = true; main->visible = false; detail->ScrollTo(0, false);
+    page = p; detail->content = detail->Add(p); detail->visible = true; main->visible = false; p->ty = keep; detail->target = -keep;
     if (foot) foot->visible = !ownHeight;   // DeskMode's pages have no Quick Settings footer (it was a blue strip under the dark panel)
     if (ownHeight) {   // the DeskMode page: as tall as its content, like DeskMode's own panel, but never taller than the screen it opens on
         MONITORINFO mi{sizeof mi}; float k = 1; if (GetMonitorInfoW(mon, &mi)) { UINT dx = 96, dy = 96; GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy); k = dx / 96.f; }
@@ -197,12 +208,11 @@ void QuickPanel::Refresh() {
     d->vol->Set(roundf(v.vol * 100));
     if (!d->vol->dragging) { d->vol->muted = v.muted; d->vol->text = v.muted ? ws(L"Muted") : Fmt(L"%d%%", (int)lroundf(v.vol * 100)); d->vol->glyph = v.muted || v.vol < 0.001f ? 0xE74F : v.vol < 0.34f ? 0xE993 : v.vol < 0.67f ? 0xE994 : 0xE995; d->vol->Invalidate(); }
     if (d->media) { bool was = d->media->visible; d->media->Update(d->mediaRoom); if (was != d->media->visible && !page) { pages->fh = NAN; Sz s = main->Measure({widthDip, INF}); pages->fh = ceilf(s.h); Refit(); } }
-    int lv = (int)lroundf(b.pct / 10.f); wchar_t base = b.charging ? 0xEBAB : 0xEBA0;
-    d->batFill->Set(b.present ? base + lv : 0xEBA0 + 10); d->batG->Set(base); d->batG->visible = b.present && (b.charging || b.saver);
-    d->batFill->col = b.present && b.charging ? Col(K::Charge) : b.present && b.saver ? Col(K::Amber) : Col(K::White);
-    ws desc = !b.present ? L"" : b.ac ? (b.pct >= 100 ? L"Fully charged" : L"Charging") : b.secsLeft > 0 ? (b.secsLeft >= 3600 ? Fmt(L"%d hr %d min left", b.secsLeft / 3600, b.secsLeft % 3600 / 60) : Fmt(L"%d min left", b.secsLeft / 60)) : L"On battery";
+    BattShow(d->batFill, d->batG, b);
+    ws desc = !b.present ? L"" : b.charging ? L"Charging" : b.ac ? (b.pct >= 100 ? L"Fully charged" : L"Plugged in, not charging") : b.secsLeft > 0 ? (b.secsLeft >= 3600 ? Fmt(L"%d hr %d min left", b.secsLeft / 3600, b.secsLeft % 3600 / 60) : Fmt(L"%d min left", b.secsLeft / 60)) : L"On battery";
     d->batT->Set(b.present ? Fmt(L"%d%%  ·  %s", b.pct, desc.c_str()) : ws(L"Plugged in"));
     NetHotspot(true, false, [this](int r) { d->hotspot->Set(r == 1); });
+    MoreShow();
 }
 void QuickPanel::BuildBrightness() {
     MONITORINFOEXW mi{}; mi.cbSize = sizeof mi; if (!GetMonitorInfoW(mon, &mi)) return;
@@ -218,9 +228,9 @@ void QuickPanel::BuildBrightness() {
 void QuickPanel::OnOpen() {
     // now playing only when the screen has room for it: a short screen (1080p at 150%) keeps the panel as it was
     { MONITORINFO mi{sizeof mi}; UINT dx = 96, dy = 96; if (GetMonitorInfoW(mon, &mi)) { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy); d->mediaRoom = (mi.rcWork.bottom - mi.rcWork.top) * 96.f / dy >= 760; } }
-    Back(); BuildBrightness(); Refresh();
+    Back(); BuildBrightness(); Refresh(); MoreRead();
     // while the panel is open the slider follows the screen: the brightness keys, automatic brightness and the charger all move it behind our back
-    if (!d->brightTimer) d->brightTimer = UiTimer(2500, [this] { if (!d->bright->dragging && !page) BuildBrightness(); });
+    if (!d->brightTimer) d->brightTimer = UiTimer(2500, [this] { if (page) { DeskModePageTick(page); QuickMoreTick(page); } else if (!d->bright->dragging) BuildBrightness(); });
     // exactly two rows of buttons show; the rest is a scroll away
     d->tiles->fh = kRowH * 2;
     d->tiles->ScrollTo(0, false);
@@ -232,11 +242,10 @@ void QuickPanel::OnOpen() {
     }
 }
 void QuickOpenPage(const ws& pg, HMONITOR mon) {
-    auto* q = (QuickPanel*)Panel_(Panel::Quick); if (!q) return; double t0 = (double)GetTickCount64();
+    auto* q = (QuickPanel*)Panel_(Panel::Quick); if (!q) return;
     if (q->shown && !q->hiding) { q->ShowDetail(pg == L"wifi" ? MakeWifiPage(q) : pg == L"bt" ? MakeBtPage(q) : pg == L"display" ? MakeDisplayPage(q) : MakeSoundPage(q), pg == L"display"); return; }   // already open: swap the page
     q->openPage = pg; Wnd* from = nullptr; for (auto* b : AllBars()) if (b->hwnd && MonitorFromWindow(b->hwnd, MONITOR_DEFAULTTONEAREST) == mon) { from = b; break; }
     if (!from && !AllBars().empty()) from = AllBars()[0];
     TogglePanel(Panel::Quick, from); q->openPage.clear();
-    Log(L"quick panel opened on %s page in %d ms (never showed the main page first)", pg.c_str(), (int)((double)GetTickCount64() - t0));
 }
 Flyout* MakeQuickPanel() { return new QuickPanel(); }

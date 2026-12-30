@@ -9,7 +9,10 @@ void TypeAheadBegin(); bool TypeAheadActive(); bool TypeAheadPress(UINT vk, UINT
 namespace {
 const ULONG_PTR kTag = 0xDB3DB3;       // our own injected keys: the hook lets them through
 HANDLE g_winKeyEv = nullptr; HHOOK g_kb = nullptr, g_ms = nullptr;
-HANDLE g_clipKeyEv = nullptr, g_notifKeyEv = nullptr; bool g_vSwallowed = false, g_nSwallowed = false;
+HANDLE g_clipKeyEv = nullptr, g_notifKeyEv = nullptr, g_snapKeyEv = nullptr; bool g_vSwallowed = false, g_nSwallowed = false, g_zSwallowed = false;
+HANDLE g_numKeyEv[18] = {}; unsigned g_numSwallowed = 0;   // Win+1..9: one event each, and each again with Shift
+// A held key repeats (first after up to ~1 s, then every ~30 ms) and each repeat toggled the panel shut and open again. True only for a fresh press.
+struct HeldKey { uint64_t at = 0; bool Press() { uint64_t now = GetTickCount64(); bool fresh = !at || now - at > 1100; at = now; return fresh; } void Up() { at = 0; } } g_vKey, g_nKey, g_escKey, g_zKey, g_numKey[9];
 bool g_winDown = false, g_comboUsed = false; uint64_t g_lastWinDown = 0; bool g_testInject = false;
 
 void SendTagged(std::initializer_list<std::pair<WORD, bool>> keys) {   // (vk, isUp)
@@ -41,8 +44,9 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     if (k->vkCode == VK_F11 && k->dwExtraInfo != kTag && S.dmF11Borderless && !Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT)) {
         static bool f11Held = false; wchar_t cls[16] = {};
         // Only when something owns Ctrl+Alt+F: if the shortcut is free (DeskBar's DeskMode hotkey not registered, old DeskMode not running) the game keeps its F11.
+        // A window already frameless by its own doing (Minecraft's own full screen) keeps its F11 too, or it could never leave it.
         auto hotkeyOwned = [] { if (RegisterHotKey(nullptr, 0xD3F0, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F')) { UnregisterHotKey(nullptr, 0xD3F0); return false; } return GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED; };
-        if (!f11Held && GetClassNameW(GetForegroundWindow(), cls, 16) && !wcscmp(cls, L"GLFW30") && hotkeyOwned()) {
+        if (!f11Held && GetClassNameW(GetForegroundWindow(), cls, 16) && !wcscmp(cls, L"GLFW30") && CanToggleBorderless(GetForegroundWindow()) && hotkeyOwned()) {
             if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) { f11Held = true; SendTagged({{VK_CONTROL, false}, {VK_MENU, false}, {'F', false}, {'F', true}, {VK_MENU, true}, {VK_CONTROL, true}}); }
             return 1;
         }
@@ -51,20 +55,43 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     if (k->vkCode == 'V' && w == WM_KEYDOWN && k->dwExtraInfo != kTag && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !Down(VK_LWIN) && !Down(VK_RWIN) && PasteToFreeSpot()) return 1;
     bool clipKey = S.clipHistory && S.clipWinV;   // Win+V opens DeskBar's clipboard history (clipboard.cpp)
     bool notifKey = S.notifCentre;   // Win+N opens DeskBar's notifications centre (notifpanel.cpp)
-    if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey && !notifKey)) return CallNextHookEx(g_kb, code, w, l);
+    bool snapKey = S.snapLayouts;   // Win+Z opens DeskBar's snap layouts (snaplayouts.cpp)
+    if (k->dwExtraInfo == kTag || (!S.winKeyOpensStart && !clipKey && !notifKey && !snapKey && !S.winNumberKeys)) return CallNextHookEx(g_kb, code, w, l);
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN, up = w == WM_KEYUP || w == WM_SYSKEYUP; UINT vk = k->vkCode;
+    // The Windows key's release can go unseen (Win+L hands it to the lock screen): every Z, V or N typed after that was taken as Windows key + letter
+    if (g_winDown && down && vk != VK_LWIN && vk != VK_RWIN && !Down(VK_LWIN) && !Down(VK_RWIN)) g_winDown = false;
+    if (vk == 'Z' && up) { g_zKey.Up(); if (g_zSwallowed) { g_zSwallowed = false; return 1; } }
+    if (down && SnapKeyIsOurs(vk, g_winDown, Down(VK_CONTROL), Down(VK_MENU), Down(VK_SHIFT), snapKey)) {   // as for Win+V: Windows' own never opens
+        g_comboUsed = true; g_zSwallowed = true; SendTagged({{0xE8, false}, {0xE8, true}});
+        if (g_zKey.Press()) { AllowSetForegroundWindow(ASFW_ANY); if (g_snapKeyEv) SetEvent(g_snapKeyEv); }
+        return 1;
+    }
+    if (vk == 'V' && up) g_vKey.Up(); if (vk == 'N' && up) g_nKey.Up(); if (vk == VK_ESCAPE && up) g_escKey.Up();
     if (vk == 'V' && up && g_vSwallowed) { g_vSwallowed = false; return 1; }   // the V of a Win+V we took: Windows never sees it
     if (vk == 'N' && up && g_nSwallowed) { g_nSwallowed = false; return 1; }   // and Win+N
+    if (vk >= '1' && vk <= '9') {
+        unsigned bit = 1u << (vk - '1');
+        if (up) { g_numKey[vk - '1'].Up(); if (g_numSwallowed & bit) { g_numSwallowed &= ~bit; return 1; } }
+        // the Win key must really be down now: a missed Win release (Win+L) must never eat a typed number
+        if (down) {
+            if (int n = NumKeyPin(vk, g_winDown && (Down(VK_LWIN) || Down(VK_RWIN)), Down(VK_CONTROL), Down(VK_MENU), S.winNumberKeys)) {
+                g_comboUsed = true; g_numSwallowed |= bit; SendTagged({{0xE8, false}, {0xE8, true}});   // as for Win+V: no Start when Win is let go
+                if (g_numKey[n - 1].Press()) { AllowSetForegroundWindow(ASFW_ANY); if (HANDLE ev = g_numKeyEv[n - 1 + (Down(VK_SHIFT) ? 9 : 0)]) SetEvent(ev); }
+                return 1;
+            }
+            g_numSwallowed &= ~bit;   // this press reaches the app, so its release must too (the last one's may never have been seen)
+        }
+    }
     if (down && vk == 'N' && g_winDown && !notifKey && !Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT)) Log(L"Win+N left to Windows: the Notifications centre setting is off");
     if (down && NotifKeyIsOurs(vk, g_winDown, Down(VK_CONTROL), Down(VK_MENU), Down(VK_SHIFT), notifKey)) {
-        bool repeat = g_nSwallowed; g_comboUsed = true; g_nSwallowed = true;
+        bool repeat = !g_nKey.Press(); g_comboUsed = true; g_nSwallowed = true;
         if (!repeat) { Log(L"Win+N taken: opening the notifications centre"); SendTagged({{0xE8, false}, {0xE8, true}}); AllowSetForegroundWindow(ASFW_ANY); if (g_notifKeyEv) SetEvent(g_notifKeyEv); }
         return 1;
     }
     if (down && ClipKeyIsOurs(vk, g_winDown, Down(VK_CONTROL), Down(VK_MENU), Down(VK_SHIFT), clipKey)) {
         // Windows saw Win go down; a dummy key makes the coming Win-up a "Win+something", so neither Windows' Start nor its own Win+V opens
         g_comboUsed = true; g_vSwallowed = true; SendTagged({{0xE8, false}, {0xE8, true}});
-        AllowSetForegroundWindow(ASFW_ANY); if (g_clipKeyEv) SetEvent(g_clipKeyEv);
+        if (g_vKey.Press()) { AllowSetForegroundWindow(ASFW_ANY); if (g_clipKeyEv) SetEvent(g_clipKeyEv); }
         return 1;
     }
     if (vk == VK_LWIN || vk == VK_RWIN) {
@@ -89,7 +116,7 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
         if (up && TypeAheadSwallowed(vk)) return 1;
     }
     if (g_winDown && down) g_comboUsed = true;
-    if (S.winKeyOpensStart && vk == VK_ESCAPE && down && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !g_winDown) { SetEvent(g_winKeyEv); return 1; }   // Ctrl+Esc, the classic Start shortcut
+    if (S.winKeyOpensStart && vk == VK_ESCAPE && down && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !g_winDown) { if (g_escKey.Press()) SetEvent(g_winKeyEv); return 1; }   // Ctrl+Esc, the classic Start shortcut
     return CallNextHookEx(g_kb, code, w, l);
 }
 
@@ -168,7 +195,7 @@ void Process(POINT p, int dx, int dy, bool fromRaw) {
     if ((edge == Edge::Left || edge == Edge::Right) && InBarRow(cur, p)) edge = Edge::None;   // the bar's corners (Show desktop, Start) must stay clickable
     if (edge == Edge::None) { if (now - g_lastPush > 200) g_pressure = 0; return; }
     int ni = Neighbour(ci, edge); if (ni < 0) { g_pressure = 0; return; }
-    if (FullscreenFront(cur)) {   // a game filling this screen, mid-play: the cursor stays on it. In its menus (cursor shown) it may cross like anywhere else (sot 2026-12-06)
+    if (FullscreenFront(cur)) {   // a game filling this screen, mid-play: the cursor stays on it. In its menus (cursor shown) it may cross like anywhere else (2026-12-06)
         CURSORINFO cinfo{sizeof cinfo}; bool shown = GetCursorInfo(&cinfo) && (cinfo.flags & CURSOR_SHOWING) && cinfo.hCursor;
         static int lastShown = -1; if (lastShown != (int)shown) { lastShown = shown; Log(L"mouse bridge: full-screen window in front, cursor %s", shown ? L"shown (menu): may cross" : L"hidden (playing): kept on its screen"); }
         if (!shown) { g_pressure = 0; return; }
@@ -225,6 +252,19 @@ void KeyThread() {
 }
 }
 
+// Self-test: the Windows key's release was never seen (Win+L hands it to the lock screen), so the helper still thinks it is down. Z, V and N typed then are just letters.
+bool HooksStaleWinTest(ws& detail) {
+    bool snap = S.snapLayouts, hist = S.clipHistory, winv = S.clipWinV, notif = S.notifCentre; S.snapLayouts = S.clipHistory = S.clipWinV = S.notifCentre = true;
+    bool ok = !Down(VK_LWIN) && !Down(VK_RWIN);
+    for (DWORD vk : {'Z', 'V', 'N'}) {
+        g_winDown = true; KBDLLHOOKSTRUCT k{}; k.vkCode = vk;
+        LRESULT down = KbProc(0, WM_KEYDOWN, (LPARAM)&k), up = KbProc(0, WM_KEYUP, (LPARAM)&k);
+        if (down || up) { ok = false; detail += Fmt(L"%c swallowed; ", (wchar_t)vk); }
+    }
+    g_winDown = g_comboUsed = g_vSwallowed = g_nSwallowed = g_zSwallowed = false; g_zKey.Up(); g_vKey.Up(); g_nKey.Up();
+    S.snapLayouts = snap; S.clipHistory = hist; S.clipWinV = winv; S.notifCentre = notif; return ok;
+}
+
 // "--pastedesktop": the desktop's right-click Paste, then stay alive until the shell's copy has finished.
 int RunDesktopPaste() {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
@@ -242,17 +282,21 @@ int RunHooks(DWORD parentPid) {
     HANDLE single = CreateMutexW(nullptr, TRUE, N_HOOKS); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; (void)single;
     LogInit(false); LoadSettings(); Boot(Fmt(L"helper main (parent %lu)", parentPid).c_str());
     wchar_t e[8]; g_testInject = GetEnvironmentVariableW(L"DB3_TEST_INJECT", e, 8) && e[0] == L'1';   // test injection is ignored unless this is set
-    g_winKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_WINKEY); g_clipKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY); g_notifKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY);
+    g_winKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_WINKEY); g_clipKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY); g_notifKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY); g_snapKeyEv = CreateEventW(nullptr, FALSE, FALSE, N_SNAPKEY);
+    for (int i = 0; i < 18; i++) g_numKeyEv[i] = CreateEventW(nullptr, FALSE, FALSE, Fmt(L"%s%d", N_NUMKEY, i).c_str());
     std::thread(KeyThread).detach(); std::thread(MouseThread).detach();
     HANDLE parent = parentPid ? OpenProcess(SYNCHRONIZE, FALSE, parentPid) : nullptr; ws sig = MonSignature(); int n = 0;
     for (;;) {
         Sleep(1000);
-        if (parentPid && (!parent || WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)) { Log(L"input helper: parent gone, exiting"); ReleaseClip(); return 0; }
+        if (parentPid && (!parent || WaitForSingleObject(parent, 0) == WAIT_OBJECT_0)) { Log(L"input helper: parent gone, exiting"); ReleaseClip(); Sleep(150); return 0; }
         if (++n % 3 == 0) SettingsFileChanged();                   // picks up changes made in the settings window
         ws now = MonSignature(); if (now != sig) { sig = now; RefreshLayout(); }
     }
 }
 
+// The Windows key reached the bar. The helper is now holding back what you type for Start's search box, and only an opening Start ever takes it:
+// when this press closed Start (or opened nothing) let go at once, or the keys vanish for 2.5 s.
+void StartKeyPressed() { TogglePanel(Panel::Start, nullptr); if (OpenPanel() != Panel::Start) TypeAheadEnd(); }
 // UI side: turn the helper's Windows-key event into "toggle Start"; start the helper if nobody has (the supervisor normally does)
 void HooksEnsure(DWORD parentPid) {
     HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, N_HOOKS); if (m) { CloseHandle(m); return; }
@@ -261,7 +305,9 @@ void HooksEnsure(DWORD parentPid) {
 }
 void HooksListen() {
     std::thread([] {
-        HANDLE ev[3] = {CreateEventW(nullptr, FALSE, FALSE, N_WINKEY), CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY), CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY)};
-        for (;;) { DWORD r = WaitForMultipleObjects(3, ev, FALSE, INFINITE); if (r == WAIT_OBJECT_0) UiPost([] { TogglePanel(Panel::Start, nullptr); }); else if (r == WAIT_OBJECT_0 + 1) UiPost([] { TogglePanel(Panel::Clip, nullptr); }); else if (r == WAIT_OBJECT_0 + 2) UiPost([] { TogglePanel(Panel::Notif, nullptr); }); else Sleep(100); }
+        HANDLE ev[22] = {CreateEventW(nullptr, FALSE, FALSE, N_WINKEY), CreateEventW(nullptr, FALSE, FALSE, N_CLIPKEY), CreateEventW(nullptr, FALSE, FALSE, N_NOTIFKEY)};
+        for (int i = 0; i < 18; i++) ev[3 + i] = CreateEventW(nullptr, FALSE, FALSE, Fmt(L"%s%d", N_NUMKEY, i).c_str());
+        ev[21] = CreateEventW(nullptr, FALSE, FALSE, N_SNAPKEY);
+        for (;;) { DWORD r = WaitForMultipleObjects(22, ev, FALSE, INFINITE); if (r >= WAIT_OBJECT_0 + 3 && r < WAIT_OBJECT_0 + 21) { int i = (int)(r - WAIT_OBJECT_0) - 3; UiPost([i] { PinHotkey(i % 9 + 1, i >= 9); }); } else if (r == WAIT_OBJECT_0) UiPost(StartKeyPressed); else if (r == WAIT_OBJECT_0 + 1) UiPost([] { TogglePanel(Panel::Clip, nullptr); }); else if (r == WAIT_OBJECT_0 + 2) UiPost([] { TogglePanel(Panel::Notif, nullptr); }); else if (r == WAIT_OBJECT_0 + 21) UiPost(SnapPickerKey); else Sleep(100); }
     }).detach();
 }

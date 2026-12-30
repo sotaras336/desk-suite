@@ -26,7 +26,7 @@ void VsyncLoop() {
         while (g_vsOn) {
             uint64_t t0 = GetTickCount64(); DwmFlush();
             if (GetTickCount64() - t0 < 2) Sleep(4);   // returned at once (nothing to wait for): never spin
-            if (g_vsOn && !g_vsPending.exchange(true)) UiPost([] { g_vsPending = false; if (g_animTimer) Step(); });
+            if (g_vsOn && !g_vsPending.exchange(true)) UiPost([] { if (g_animTimer) Step(); g_vsPending = false; });   // cleared after: a redraw slower than a refresh must not keep the queue full (UiPost's is drained to the end, so timers and input would wait)
         }
         g_vsAlive = false; if (!g_vsOn || g_vsAlive.exchange(true)) break;
     }
@@ -75,6 +75,10 @@ void AnimCancel(void* owner) {
     if (g_cur) for (auto& t : *g_cur) if (t.owner == owner) t.owner = nullptr;
     std::erase_if(g_tw, [](const Tw& t) { return !t.owner; });
 }
+void AnimEvery(void* owner, std::function<void()> fn) {
+    g_tw.push_back({owner, nullptr, nullptr, nullptr, 0, 0, NowMs(), INT_MAX, 0, Ease::Linear, [fn](float) { fn(); }, {}});
+    Kick();
+}
 bool AnimActive(void* owner) {
     for (auto& t : g_tw) if (t.owner == owner) return true;
     if (g_cur) for (auto& t : *g_cur) if (t.owner == owner) return true;
@@ -92,9 +96,8 @@ POINT TouchPointInside(const RECT& r, POINT p) {
     if (r.right <= r.left || r.bottom <= r.top) return p;
     return {std::clamp(p.x, r.left, r.right - 1), std::clamp(p.y, r.top, r.bottom - 1)};
 }
-std::atomic<uint64_t> g_lastClaimAt{0}; std::atomic<long long> g_lastClaimPt{0};   // the last finger any DeskBar window claimed, for the touch-resize log
 LRESULT ClaimTouch(HWND h, LPARAM l) {
-    auto* in = (const TOUCH_HIT_TESTING_INPUT*)l; g_lastClaimAt = GetTickCount64(); g_lastClaimPt = ((long long)in->point.x << 32) | (unsigned)in->point.y; TOUCH_HIT_TESTING_PROXIMITY_EVALUATION ev{}; ev.score = 0; ev.adjustedPoint = in->point;
+    auto* in = (const TOUCH_HIT_TESTING_INPUT*)l; TOUCH_HIT_TESTING_PROXIMITY_EVALUATION ev{}; ev.score = 0; ev.adjustedPoint = in->point;
     RECT r; if (GetWindowRect(h, &r)) ev.adjustedPoint = TouchPointInside(r, in->point);
     return PackTouchHitTestingProximityEvaluation(in, &ev);
 }
@@ -116,9 +119,8 @@ static LRESULT CALLBACK WProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 Wnd* Wnd::From(HWND h) { return h ? (Wnd*)GetWindowLongPtrW(h, GWLP_USERDATA) : nullptr; }
 static std::vector<Wnd*> g_wnds;
 void InvalidateAllWnds() { for (auto* w : g_wnds) if (w->hwnd && IsWindowVisible(w->hwnd)) w->Invalidate(); }
-void ReRegisterTouchAll() {   // UI thread: test whether a fresh touch registration is what a DeskBar restart fixes (2026-11-27: restart stopped the touch resizes, Explorer restart did not)
-    int n = 0, ok = 0; for (auto* w : g_wnds) if (w->hwnd) { n++; RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_DEFAULT); if (RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_CLIENT)) ok++; }
-    Log(L"touch targeting registered afresh on %d of %d DeskBar windows", ok, n);
+void ReRegisterTouchAll() {   // UI thread: a fresh touch registration after a cancelled edge drag (only a DeskBar restart stopped one run of touch resizes, 2026-11-27)
+    for (auto* w : g_wnds) if (w->hwnd) { RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_DEFAULT); RegisterTouchHitTestingWindow(w->hwnd, TOUCH_HIT_TESTING_CLIENT); }
 }
 Wnd::Wnd() { root = new View(); root->wnd = this; g_wnds.push_back(this); }
 Wnd::~Wnd() {
@@ -137,6 +139,7 @@ bool Wnd::Create(DWORD ex, DWORD style, int x, int y, int w, int h, HWND owner) 
     (void)reg;
     CreateWindowExW(ex, kWndClass, L"DeskBar", style, x, y, w, h, owner, nullptr, GetModuleHandleW(nullptr), this);
     if (!hwnd) return false;
+    if (g_quiet) { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE); SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA); }   // self-test: seen by the code, never by the user
     if (!RegisterTouchHitTestingWindow(hwnd, TOUCH_HIT_TESTING_CLIENT)) Log(L"touch hit testing not registered for a DeskBar window (%lu)", GetLastError());
     UpdateScale(); return true;
 }
@@ -153,6 +156,7 @@ void ApplyGlass(HWND h) {
     int dark = 1; DwmSetWindowAttribute(h, 20, &dark, 4); int bd = 3; DwmSetWindowAttribute(h, 38 /*SYSTEMBACKDROP_TYPE: transient acrylic*/, &bd, 4);
 }
 void Wnd::SetAlpha(BYTE a) {
+    if (g_quiet) return;
     if (ThemeIsGlass(CurrentTheme())) return;
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
@@ -170,7 +174,7 @@ void Wnd::PaintNow() {
         float dpi = 96 * scale;
         D2D1_RENDER_TARGET_PROPERTIES rp = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, transparent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
-        if (FAILED(D2DFactory()->CreateHwndRenderTarget(rp, D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(cr.right, cr.bottom), D2D1_PRESENT_OPTIONS_NONE), &rt))) { inPaint = false; return; }
+        if (FAILED(D2DFactory()->CreateHwndRenderTarget(rp, D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(cr.right, cr.bottom), retain ? (D2D1_PRESENT_OPTIONS)(D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS | D2D1_PRESENT_OPTIONS_IMMEDIATELY) : D2D1_PRESENT_OPTIONS_NONE), &rt))) { inPaint = false; return; }
         gfx.Reset(rt.Get()); gfx.scale = scale; needLayout = true;
     }
     D2D1_SIZE_U ps = rt->GetPixelSize(); if (ps.width != (UINT)cr.right || ps.height != (UINT)cr.bottom) { rt->Resize(D2D1::SizeU(cr.right, cr.bottom)); needLayout = true; }
@@ -182,6 +186,14 @@ void Wnd::PaintNow() {
     HRESULT hr = rt->EndDraw(); frames++;
     if (hr == D2DERR_RECREATE_TARGET) { rt.Reset(); gfx.Reset(nullptr); InvalidateRect(hwnd, nullptr, FALSE); }
     inPaint = false;
+}
+bool Wnd::PaintPart(View* v) {
+    if (!retain || !rt || needLayout || inPaint) return false;
+    gfx.alpha = 1; rt->BeginDraw(); rt->PushAxisAlignedClip(v->rc.d(), D2D1_ANTIALIAS_MODE_ALIASED);
+    rt->Clear(transparent ? D2D1::ColorF(0, 0.f) : D2D1::ColorF(0, 1.f));
+    gfx.Fill(root->rc, root->bg); v->Paint(gfx);
+    rt->PopAxisAlignedClip(); frames++;
+    return SUCCEEDED(rt->EndDraw());   // a lost device: the full paint makes a new one
 }
 static void Dump(View* v, int d, int maxd) {
     if (d > maxd) return; ws extra; if (auto* l = dynamic_cast<Label*>(v)) extra = L" '" + l->text.substr(0, 30) + L"'";
@@ -385,7 +397,8 @@ void TipShow(Wnd* w, View* v) {
         g_tip->body = MkLabel(g_tip->root, L"", FText(12), Col(K::White, K::Dim)); g_tip->body->margin = Thick(0, 4, 0, 0);
     }
     g_tip->lab->font = FText(13 * TextScale(), 600); g_tip->body->font = FText(12 * TextScale());   // Windows' Text size (Settings > Accessibility)
-    SetWindowPos(g_tip->hwnd, nullptr, mid.x, mid.y, 10, 10, SWP_NOACTIVATE | SWP_NOZORDER); g_tip->UpdateScale();
+    if (!IsWindowVisible(g_tip->hwnd) || MonitorFromWindow(g_tip->hwnd, MONITOR_DEFAULTTONEAREST) != mon) SetWindowPos(g_tip->hwnd, nullptr, mid.x, mid.y, 10, 10, SWP_NOACTIVATE | SWP_NOZORDER);   // an open one is rewritten in place
+    g_tip->UpdateScale();
     {   // first line is the title; the rest are details, and " · " separators become line breaks
         ws t = v->tip, rest; size_t nl = t.find(L'\n'); if (nl != ws::npos) { rest = t.substr(nl + 1); t.resize(nl); }
         else if (size_t dot = t.find(L" · "); dot != ws::npos && t.size() > 40) { rest = t.substr(dot + 3); t.resize(dot); }   // one long "a · b · c" line
@@ -417,6 +430,19 @@ void MenuClose() {
     if (g_menu->poll) { UiKillTimer(g_menu->poll); g_menu->poll = 0; }
     g_menu->CancelInput(); if (g_menu->hwnd) ShowWindow(g_menu->hwnd, SW_HIDE);
 }
+ws CutMiddle(const ws& s, const Font& f, float maxW) {
+    if (MeasureText(s, f).w <= maxW) return s;
+    size_t dot = s.rfind(L'.'), ext = dot != ws::npos && s.size() - dot <= 6 ? s.size() - dot : 0;
+    ws best = L"\x2026";
+    for (size_t lo = 1, hi = s.size() - 1; lo <= hi && hi > 0;) {   // the most characters that fit
+        size_t keep = (lo + hi) / 2, tail = std::min(std::max(ext + 3, keep / 3), keep - std::min<size_t>(4, keep / 2)), head = keep - tail;
+        if (head && IS_HIGH_SURROGATE(s[head - 1])) head--;
+        if (tail && IS_LOW_SURROGATE(s[s.size() - tail])) tail--;
+        ws c = s.substr(0, head) + L"\x2026" + s.substr(s.size() - tail);
+        if (MeasureText(c, f).w <= maxW) { best = c; lo = keep + 1; } else hi = keep - 1;
+    }
+    return best;
+}
 void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float, unsigned holdMs) {
     TipHide();
     POINT mid{(a.left + a.right) / 2, (a.top + a.bottom) / 2};
@@ -427,15 +453,19 @@ void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float, unsigned h
     m.items = std::move(items);
     View* r = m.root; r->Clear(); r->lay = Lay::V; r->bg = PanelBrush(); r->borderW = 1; r->border = Col(K::White, K::CardLine); r->radius = 8; r->pad = Thick(0, 4, 0, 4); r->gap = 0;
     float ts = TextScale(), wmax = 150;   // ts: Windows' Text size (Settings > Accessibility)
-    for (auto& it : m.items) if (!it.sep) wmax = std::max(wmax, MeasureText(it.text, FText(14 * ts)).w + 12 + 12 + 16 + 12 + 14);
-    wmax = std::min(wmax, 360.f * ts);
+    bool files = false; auto hintW = [ts](const MenuItem& it) { return it.hint.empty() ? 0.f : MeasureText(it.hint, FText(12 * ts)).w + 12; };
+    for (auto& it : m.items) if (!it.sep) { files |= it.file; wmax = std::max(wmax, MeasureText(it.text, FText(14 * ts)).w + 12 + 12 + 16 + 12 + 14 + hintW(it)); }
+    wmax = std::min(wmax, (files ? 280.f : 360.f) * ts);   // a list of file names must not make the menu wide
     for (size_t i = 0; i < m.items.size(); i++) {
         auto& it = m.items[i];
         if (it.sep) { auto* s = MkBox(r); s->fh = 1; s->margin = Thick(0, 4); s->bg = SolidB(K::White, 0x22); continue; }
+        if (it.head) { auto* h = MkLabel(r, it.text, FText(12 * ts), Col(K::White, 0x80)); h->fh = 22 * std::max(1.f, ts); h->margin = Thick(12, 4, 12, 0); continue; }
         auto* row = MkBox(r, Lay::H); row->fh = 36 * std::max(1.f, ts * 0.85f); row->margin = Thick(4, 1); row->radius = 5; row->pad = Thick(8, 0, 10, 0); row->hit = true; row->enabled = !it.disabled;
         row->bgHover = SolidB(K::White, 0x16); row->bgPress = SolidB(K::White, 0x0E); row->gap = 12;
-        auto* gl = MkGlyph(row, it.glyph ? it.glyph : L' ', 16, Col(K::White, it.disabled ? 0x60 : 255)); gl->fw = 20; gl->va = Al::Center;
-        auto* tl = MkLabel(row, it.text, FText(14 * ts), Col(K::White, it.disabled ? 0x60 : 255)); tl->star = 1; tl->va = Al::Center;
+        auto* gl = MkGlyph(row, it.glyph ? it.glyph : L' ', 16, Col(K::White, it.disabled ? 0x60 : it.file ? 0x99 : 255)); gl->fw = 20; gl->va = Al::Center;
+        auto* tl = MkLabel(row, it.file ? CutMiddle(it.text, FText(14 * ts), wmax - 66 - hintW(it)) : it.text, FText(14 * ts), Col(K::White, it.disabled ? 0x60 : 255)); tl->star = 1; tl->va = Al::Center;
+        if (!it.hint.empty()) { auto* hl = MkLabel(row, it.hint, FText(12 * ts), Col(K::White, 0x80)); hl->va = Al::Center; }
+        if (it.file) row->accName = it.hint.empty() ? it.text : it.text + L", " + it.hint;   // a screen reader gets the whole name
         if (it.checked) { auto* ck = MkGlyph(row, 0xE73E, 14); ck->va = Al::Center; }
         row->onClick = [i, &m] { auto fn = m.items[i].fn; MenuClose(); if (fn) UiPost(fn); };
     }
@@ -452,8 +482,8 @@ void MenuShow(std::vector<MenuItem> items, RECT a, bool above, float, unsigned h
         if (down && !w.downSeen && !PtInRect(&wr, p)) { MenuClose(); return; }
         w.downSeen = down;
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { MenuClose(); return; }
-        if (w.until) { if (Now() > w.until) { MenuClose(); } return; }
-        if (inside) w.outSince = 0; else if (!w.outSince) w.outSince = Now(); else if (Now() - w.outSince > 600) { MenuClose(); }
+        if (w.until) { if (Now() > w.until) MenuClose(); return; }
+        if (inside) w.outSince = 0; else if (!w.outSince) w.outSince = Now(); else if (Now() - w.outSince > 600) MenuClose();
     });
 }
 

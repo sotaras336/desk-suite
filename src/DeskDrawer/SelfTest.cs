@@ -10,6 +10,15 @@ public static partial class SelfTest
     {
         var sb = new StringBuilder(); int fail = 0;
         void Check(string name, bool ok, string extra = "") { sb.AppendLine((ok ? "PASS " : "FAIL ") + name + (extra.Length > 0 ? "  " + extra : "")); if (!ok) fail++; }
+        ShellOps.OwnClipboard = true;   // never the real clipboard (ShellOps.cs)
+        {   // nor your settings (a switch turned off or a maximised window made checks fail): the defaults, in a file of its own
+            string own = Path.Combine(Path.GetTempPath(), "dd-selftest-settings-" + Environment.ProcessId); Directory.CreateDirectory(own);
+            File.WriteAllText(Path.Combine(own, "settings.json"), "{\"ShortcutsMade\":true}"); Settings.UseOwnFile(Path.Combine(own, "settings.json"));
+        }
+        if (Environment.GetEnvironmentVariable("DD_SHARED_ONLY") != null) { SharedSettingsTest(Check); File.WriteAllText(reportFile, sb.ToString() + $"{fail} failure(s)"); return fail; }
+        if (Environment.GetEnvironmentVariable("DD_CHECK87_ONLY") != null) { Check87Test(Check); File.WriteAllText(reportFile, sb.ToString() + $"{fail} failure(s)"); return fail; }
+        if (Environment.GetEnvironmentVariable("DD_ODF_ONLY") != null) { OdfTest(Check); File.WriteAllText(reportFile, sb.ToString() + $"{fail} failure(s)"); return fail; }
+        if (Environment.GetEnvironmentVariable("DD_SEARCHDISK_ONLY") != null) { SearchDiskTest(Check); File.WriteAllText(reportFile, sb.ToString() + $"{fail} failure(s)"); return fail; }
         {   // the update check: reading the checksum list, and (only when a test points DESK_UPDATE_BASE at a local release folder) the whole check and a verified download that is not run
             string sums = new string('a', 64) + " *" + Updater.Asset + "\r\n" + new string('b', 64) + " *Other-Setup.exe\n";
             {   // a shortcut to a folder opens inside DeskDrawer (handed to Windows, it opened in File Explorer)
@@ -73,6 +82,11 @@ public static partial class SelfTest
             A11y.SelfTest(Check);   // keyboard and screen reader basics (A11y.cs)
             SplitTest((n, ok, x) => Check(n, ok, x));   // tabs and split view (SelfTest.Split.cs): the rules, then a real window off screen
             FreezeTest((n, ok, x) => Check(n, ok, x));   // SelfTest.Freezes.cs
+            BrowseTest((n, ok, x) => Check(n, ok, x));   // SelfTest.Browse.cs
+            FileBinTest((n, ok, x) => Check(n, ok, x));   // SelfTest.FileBin.cs
+            OdfTest(Check);   // SelfTest.Odf.cs
+            SearchDiskTest((n, ok, x) => Check(n, ok, x));   // SelfTest.SearchDisk.cs
+        Check87Test((n, ok, x) => Check(n, ok, x));   // SelfTest.Check87.cs
             Check("delete: only a disk inside this PC has a Recycle Bin (not a network folder or a phone)",
                 ShellOps.CanRecycle(f1) && !ShellOps.CanRecycle(@"\\localhost\C$\x.txt") && !ShellOps.CanRecycle(Mtp.Tag + "phone"));
             {   // undo of a move where two files of one name landed on each other: the survivor goes back to its own folder, or stays
@@ -166,7 +180,25 @@ public static partial class SelfTest
                 try { using var z = System.IO.Compression.ZipFile.OpenRead(made); okZip = z.Entries.Count == 0; } catch { }
                 Check("New > Compressed (zipped) Folder is a valid empty zip", okZip);
             }
-            Instance.PipeName += "-selftest";   // never the real one: that would open tabs in the DeskDrawer you are using
+            Instance.PipeName += "-selftest" + Environment.ProcessId;   // never the real one: that would open tabs in the DeskDrawer you are using
+            Check("kept-ready claim: only the first start gets it", Instance.Claim() && !Instance.Claim());
+            Instance.Listen();   // as Program does, before there is a window
+            bool early = Instance.HandOff(new[] { "shell:Home" });
+            Thread.Sleep(200);
+            List<string>? waited = null; var first = new System.Windows.Threading.DispatcherFrame();
+            var stop = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; stop.Tick += (_, _) => first.Continue = false; stop.Start();
+            Instance.Listen(p => { waited = p; first.Continue = false; });
+            System.Windows.Threading.Dispatcher.PushFrame(first); stop.Stop();
+            Check("asked while the window was still loading: kept, then delivered", early && waited is ["shell:Home"], waited == null ? "(nothing arrived)" : string.Join(", ", waited));
+            {   // the second start is another process: this thread must stay free to answer it
+                var second = Task.Run(() => Instance.HandOffAndWait(Array.Empty<string>(), 500));
+                var pump = new System.Windows.Threading.DispatcherFrame(); second.ContinueWith(_ => pump.Continue = false); System.Windows.Threading.Dispatcher.PushFrame(pump);
+                Check("a ready copy answers a waiting second start at once", second.Result);
+                var sw = System.Diagnostics.Stopwatch.StartNew(); bool taken = Instance.HandOffAndWait(Array.Empty<string>(), 500);   // here the window thread cannot answer
+                Check("a copy that does not answer: the second start gives up and opens its own window", !taken && sw.ElapsedMilliseconds < Instance.AnswerMs + 1500, $"({sw.ElapsedMilliseconds} ms)");
+            }
+            Check("a request whose sender gave up is not opened twice; settings and --quit are kept",
+                Instance.Wanted(new() { "x" }, 0) && !Instance.Wanted(new() { "x" }, Instance.StaleMs) && !Instance.Wanted(new(), Instance.StaleMs) && Instance.Wanted(new() { "--quit" }, 1_000_000) && Instance.StaleMs > Instance.SenderWaitMs);
             List<string>? got = null; var frame = new System.Windows.Threading.DispatcherFrame();
             Instance.Listen(p => { got = p; frame.Continue = false; });
             var limit = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; limit.Tick += (_, _) => frame.Continue = false; limit.Start();
@@ -197,6 +229,9 @@ public static partial class SelfTest
                 && MainWindow.SwapExt("\"a.docx\" \"b.docx\"", docx, pdf) == null && MainWindow.SwapExt("report.docx", docx, Array.Empty<string>()) == null;
             Check("picker: saving as another type changes the name's extension", swap, MainWindow.SwapExt("REPORT.DOCX", docx, pdf) ?? "(none)");
             Check("picker: one typed name, or several in quotes", MainWindow.PickNames("\"a b.txt\" \"c.txt\"").SequenceEqual(new[] { "a b.txt", "c.txt" }) && MainWindow.PickNames("plain name.txt").SequenceEqual(new[] { "plain name.txt" }));
+            Check("picker: delete questions and message boxes are never made see-through, file dialogs are",
+                !DialogSwitch.CouldBeFileDialog(unchecked((int)0x86C80284)) && !DialogSwitch.CouldBeFileDialog(unchecked((int)0x84C801C5)) && !DialogSwitch.CouldBeFileDialog(unchecked((int)0x86C80084))
+                && DialogSwitch.CouldBeFileDialog(unchecked((int)0x86CC02C4)) && DialogSwitch.CouldBeFileDialog(unchecked((int)0x86CC00C4)) && DialogSwitch.CouldBeFileDialog(unchecked((int)0x86C800C4)));
             bool shows = MainWindow.PickMatches("a.docx", false, false, false, docx) && !MainWindow.PickMatches("a.txt", false, false, false, docx) && MainWindow.PickMatches("sub", true, false, false, docx) && MainWindow.PickMatches("A.DOCX", false, false, false, docx)
                 && MainWindow.PickMatches("a.txt", false, false, true, docx) && !MainWindow.PickMatches("a.txt", false, true, true, docx) && MainWindow.PickMatches("a.txt", false, false, false, Array.Empty<string>());
             Check("picker: shows folders and the files of the chosen type", shows);
@@ -216,6 +251,7 @@ public static partial class SelfTest
                 ("black", new uint[] { 0xFF353535, 0xFF282828, 0xFF4CC2FF, 0xFFFFFFFF, 0xFF000000, 0xFF2BB673 }), ("white", new uint[] { 0xFFDFDFDF, 0xFFE7E7E7, 0xFF009DEE, 0xFF1B1B1B, 0xFFFFFFFF, 0xFF2BB673 }),
                 ("glass", new uint[] { 0x3D202020, 0x3D181818, 0xFF4CC2FF, 0xFFFFFFFF, 0xFF000000, 0xFF2BB673 }), ("custom:200", new uint[] { 0xFF1193C4, 0xFF0A6C96, 0xFF4CD6FF, 0xFFFFFFFF, 0xFF000000, 0xFF2BB673 }),
                 ("custom:120:40:50:60", new uint[] { 0xFF285B25, 0xFF1C451B, 0xFF82D279, 0xFFFFFFFF, 0xFF000000, 0xFF2BB673 }),
+                ("dark", new uint[] { 0xFF02010C, 0xFF020109, 0xFF584CFF, 0xFFFFFFFF, 0xFF000000, 0xFF2BB673 }), ("light", new uint[] { 0xFFDDEDFF, 0xFFE5F1FF, 0xFF009DEE, 0xFF1B1B1B, 0xFFFFFFFF, 0xFF2BB673 }),
             };
             var bad = new StringBuilder();
             foreach (var (id, want) in rows)
@@ -235,7 +271,10 @@ public static partial class SelfTest
             Theme.Load("PURPLE"); bool id2 = Theme.Current.Id == "purple" && Theme.Grad == -1;
             Check("colours: theme ids are read the same way as in DeskBar", ia && ib && ic && id2, $"blue:40 {ia}, custom:-30 {ib}, clamped {ic}, PURPLE {id2}");
             Theme.Load("nonsense"); string broken = Theme.Current.Id; Theme.Load("x:40"); string broken2 = Theme.Current.Id; Theme.Load(""); string none = Theme.Current.Id;
-            Check("colours: a broken theme name falls back to Blue, as in DeskBar (no theme at all: Black)", broken == "blue" && broken2 == "blue" && none == "black", $"{broken} {broken2} {none}");
+            Check("colours: a broken theme name falls back to Blue, as in DeskBar (no theme at all: Dark)", broken == "blue" && broken2 == "blue" && none == "dark", $"{broken} {broken2} {none}");
+            Theme.Load(null); var dk = (Theme.Current.Hue, Theme.Current.Sat, Theme.Current.Val, Theme.Grad, Theme.FadeHue, Theme.Col(0x0A4096)); Theme.Load("custom:250:54:100:6:0:223");
+            Check("colours: nothing chosen = the Dark colour, with its fade, as DeskBar", dk == (Theme.Current.Hue, Theme.Current.Sat, Theme.Current.Val, Theme.Grad, Theme.FadeHue, Theme.Col(0x0A4096)), dk.ToString());
+            Check("colour picker: Light left untouched stays Light, White stays White", Theme.ColourId(0.04, "light", false, 212, 0, 100) == "light" && Theme.ColourId(0.04, null, false, 212, 0, 100) == "white" && Theme.ColourId(0.04, "light", true, 212, 0, 100) == "white", "");
             Check("colour picker: the colour and the fade are rounded as DeskBar rounds them", Theme.ColourId(0.25, null, true, 199.6, 39.5, 100) == "custom:200:40" && Theme.ColourId(0.25, null, true, 200.4, 0.4, 100) == "custom:200:0", Theme.ColourId(0.25, null, true, 199.6, 39.5, 100));
             Check("colour picker: softness and the fade colour go into the id, as DeskBar writes them", Theme.ColourId(0.25, null, true, 200, 40, 100, 30, -1) == "custom:200:40:100:100:30:-1" && Theme.ColourId(0.25, null, true, 200, 40, 100, 0, 90) == "custom:200:40:100:100:0:90", Theme.ColourId(0.25, null, true, 200, 40, 100, 30, 90));
             Check("colour picker: match my wallpaper picks the nearest colour, none for a grey picture", Theme.ThemeForPixels(new byte[] { 40, 30, 200, 255 }) == "red" && Theme.ThemeForPixels(new byte[] { 128, 128, 128, 255 }) == null, Theme.ThemeForPixels(new byte[] { 40, 30, 200, 255 }) ?? "none");
@@ -250,6 +289,32 @@ public static partial class SelfTest
             }
             Check("colour picker: reopened on a colour, it gives the same colour back", back.Length == 0, back.ToString());
             Theme.Load("black");
+        }
+        {   // the first colour: Windows' app mode when none was ever chosen, remembered; 4.10's saved choices stay
+            string? wasDir = Environment.GetEnvironmentVariable("DESK_DIR"), wasLight = Environment.GetEnvironmentVariable("DESK_APPS_LIGHT");
+            string pcs = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "desk-first-" + Guid.NewGuid().ToString("N")[..8]); int n = 0;
+            string Run(string light, string? theme = null, string? bar = null, string? drawer = null)
+            {
+                string pc = System.IO.Path.Combine(pcs, (++n).ToString()), desk = System.IO.Path.Combine(pc, "Desk");
+                foreach (var (app, saved) in new[] { ("DeskBar3", bar), ("DeskDrawer", drawer) })
+                    if (saved != null) { System.IO.Directory.CreateDirectory(System.IO.Path.Combine(pc, app)); System.IO.File.WriteAllText(System.IO.Path.Combine(pc, app, "settings.json"), "{\"Theme\": \"" + saved + "\"}"); }
+                if (theme != null) { System.IO.Directory.CreateDirectory(desk); System.IO.File.WriteAllText(System.IO.Path.Combine(desk, "theme.txt"), theme); }
+                Environment.SetEnvironmentVariable("DESK_DIR", desk); Environment.SetEnvironmentVariable("DESK_APPS_LIGHT", light);
+                SharedTheme.First(); return SharedTheme.Read() ?? "(none)";
+            }
+            try
+            {
+                string l = Run("1"), d = Run("0"), m = Run("missing");
+                Check("first colour: a fresh PC follows Windows' app mode (no value = light)", l == "light" && d == "dark" && m == "light", $"{l} {d} {m}");
+                string before = Run("1"); Environment.SetEnvironmentVariable("DESK_APPS_LIGHT", "0"); SharedTheme.First();
+                Check("first colour: decided once, Windows changing later does not flip it", before == "light" && SharedTheme.Read() == "light", SharedTheme.Read() ?? "");
+                string a = Run("1", bar: "", drawer: "black"), b = Run("1", drawer: "teal"), c = Run("1", bar: "blue", drawer: "black"), e = Run("0", theme: "light"), f = Run("1", theme: "custom:250:54:100:6:0:223");
+                Check("first colour: 4.10's own default is not a choice, a picked colour stays", a == "light" && b == "teal" && c == "blue" && e == "light" && f == "custom:250:54:100:6:0:223", $"{a} {b} {c} {e} {f}");
+                Run("1"); string dir = Environment.GetEnvironmentVariable("DESK_DIR")!; System.IO.File.Delete(SharedTheme.File);
+                System.Threading.Tasks.Parallel.For(0, 8, _ => SharedTheme.First());
+                Check("first colour: started at once, one answer and nothing left over", SharedTheme.Read() == "light" && System.IO.Directory.GetFiles(dir).Length == 1, string.Join(" ", System.IO.Directory.GetFiles(dir).Select(System.IO.Path.GetFileName)));
+            }
+            finally { Environment.SetEnvironmentVariable("DESK_DIR", wasDir); Environment.SetEnvironmentVariable("DESK_APPS_LIGHT", wasLight); try { System.IO.Directory.Delete(pcs, true); } catch { } }
         }
         {   // one colour for every app, or each app its own: the files DeskBar writes, read the way DeskBar reads them (in the test's own folder, never the real one)
             string? realDir = Environment.GetEnvironmentVariable("DESK_DIR"); string dir = Path.Combine(Path.GetTempPath(), "desk-selftest-" + Guid.NewGuid().ToString("N")[..8]);
@@ -273,6 +338,7 @@ public static partial class SelfTest
         }
         { var (l, r) = MainWindow.Halves(0, 0, 1921, 1040); Check("side by side splits a screen into two halves that cover it", l == "0,0,960,1040" && r == "960,0,961,1040", l + " | " + r); }
         DialogSafety((n, ok, x) => Check(n, ok, x));   // SelfTest.Guard.cs
+        ArchiveChecks((n, ok, x) => Check(n, ok, x));   // SelfTest.Archive.cs
         DialogStyler((n, ok, x) => Check(n, ok, x));   // SelfTest.Styler.cs
         PickFolderMode((n, ok, x) => Check(n, ok, x));
         PlacesChecks((n, ok, x) => Check(n, ok, x));   // SelfTest.Places.cs
@@ -296,10 +362,33 @@ public static partial class SelfTest
         }
         IndexSearchTest(Check);
         Check("eject: never offered for the Windows drive or a folder", !Eject.Can(Path.GetPathRoot(Environment.SystemDirectory)!) && !Eject.Can(Path.GetTempPath()));
+        CardEjectTest(Check);
         foreach (var (n, ok, d) in LaunchCheck.Checks("deskdrawer", 1)) Check(n, ok, d);   // the Settings button's way to the Desk settings window (LaunchCheck.cs)
+        TidyBin();
         sb.AppendLine($"{fail} failure(s)");
         File.WriteAllText(reportFile, sb.ToString());
         return fail;
+    }
+
+    /// What the checks left in the Recycle Bin goes: items and bare records ($I with no $R) that came from a test folder under Temp. Thousands had piled up.
+    private static void TidyBin()
+    {
+        var temp = Path.GetTempPath();
+        bool Ours(string from) => from.StartsWith(temp + "dd-", StringComparison.OrdinalIgnoreCase) || from.StartsWith(temp + "deskdrawer-", StringComparison.OrdinalIgnoreCase);
+        var items = Places.BinItems().Where(x => Ours(x.From)).Select(x => x.Key).ToList();
+        if (items.Count > 0) ShellOps.Delete(items, IntPtr.Zero, permanent: true, alreadyAsked: true);
+        foreach (var sid in Directory.GetDirectories(Path.Combine(Path.GetPathRoot(temp)!, "$Recycle.Bin")))
+            try
+            {
+                foreach (var record in Directory.GetFiles(sid, "$I*"))
+                {
+                    var data = Path.Combine(sid, "$R" + Path.GetFileName(record)[2..]);
+                    if (File.Exists(data) || Directory.Exists(data)) continue;
+                    var b = File.ReadAllBytes(record);
+                    if (b.Length > 28 && Ours(Encoding.Unicode.GetString(b, 28, b.Length - 28))) File.Delete(record);
+                }
+            }
+            catch { }   // another account's bin
     }
 
     /// --dialogtest report.txt: opens a real Save dialog in another process (PowerShell), makes it jump to a folder the way the "DeskDrawer folders"

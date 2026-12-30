@@ -16,7 +16,7 @@ public static class ColourWindow
     {
         if (!SharedTheme.Separate && DeskSettings.Open("colour")) return;   // one colour for every app: DeskBar's editor is the one editor (ours only when DeskBar isn't running)
         string before = Theme.FullId; bool ok = false;
-        string? baseId = Theme.Current.Kind == 0 && !Theme.Current.Id.StartsWith("custom:") ? Theme.Current.Id : null; bool moved = false;
+        string? baseId = (Theme.Current.Kind == 0 && !Theme.Current.Id.StartsWith("custom:")) || Theme.Current.Id == "light" ? Theme.Current.Id : null; bool moved = false;
         var cur = Theme.Current;
         double hue = cur.Kind != 0 ? 300 : cur.Hue >= 0 ? cur.Hue : 205, t0 = Theme.LightStart(cur);
         var win = new Window { Title = "DeskTune colour", Owner = owner, Width = 460, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
@@ -35,7 +35,7 @@ public static class ColourWindow
         var dots = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) }; sp.Children.Add(dots);
         foreach (var t in Theme.All)
         {
-            var c = t.Kind == 1 ? Color.FromRgb(0x1A, 0x1A, 0x1A) : t.Kind == 2 ? Color.FromRgb(0xF2, 0xF2, 0xF2) : t.Kind == 3 ? Color.FromArgb(0x90, 0x9A, 0xA4, 0xB4) : Theme.ColFor(t, 0x1167C4);
+            var c = t.Id == "dark" ? Theme.ColFor(t, 0x4CC2FF) : t.Id == "light" ? Theme.ColFor(t, 0x1167C4) : t.Kind == 1 ? Color.FromRgb(0x1A, 0x1A, 0x1A) : t.Kind == 2 ? Color.FromRgb(0xF2, 0xF2, 0xF2) : t.Kind == 3 ? Color.FromArgb(0x90, 0x9A, 0xA4, 0xB4) : Theme.ColFor(t, 0x1167C4);
             var dot = new Ellipse { Width = 30, Height = 30, Margin = new Thickness(0, 0, 8, 8), Fill = new SolidColorBrush(c), Stroke = Brushes.White, StrokeThickness = string.Equals(Theme.Current.Id, t.Id, StringComparison.OrdinalIgnoreCase) ? 3 : 0.6, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = t.Name };
             string id = t.Id; void Pick() { ok = true; SharedTheme.Write(id); Preview(id); win.Close(); }
             dot.MouseLeftButtonUp += (_, _) => Pick();

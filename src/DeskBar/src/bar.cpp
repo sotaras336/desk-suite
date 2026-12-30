@@ -55,6 +55,12 @@ struct Strip : View {       // show-desktop strip at the far right
 };
 
 // ======================================================================= TaskBtn
+// who this button is, for Windows' recent-files list: (app id, exe)
+static std::pair<ws, ws> AppIds(const Entry& e) {
+    ws id = e.pinned ? e.pin.aumid : ws(), exe = e.pinned ? e.pin.exe : ws();
+    if (!e.wins.empty()) { if (id.empty()) id = e.wins[0].aumid; if (exe.empty()) exe = e.wins[0].exe; }
+    return {id, exe};
+}
 TaskBtn::TaskBtn() {
     fw = 44; fh = 40; margin = Thick(2, 0); va = Al::Center; ha = Al::Start; hit = true; radius = 4;
     onClick = [this] { Click(GetKeyState(VK_SHIFT) & 0x8000); };   // no View-level hover plate: PaintContent draws the one Windows-style plate itself
@@ -64,6 +70,7 @@ TaskBtn::TaskBtn() {
         if (S.hoverMagnify) Invalidate();
         if (hoverTimer) { UiKillTimer(hoverTimer); hoverTimer = 0; }
         if (in) {
+            auto [id, exe] = AppIds(e); AppRecentWatch(id, exe, true);   // fresh by the time a right-click lands
             if (wnd && wnd->touchLast) return;
             unsigned gen = PreviewCloseGen();   // a click, right-click or drag closes the preview: then this delayed open must not fire
             auto open = [this, gen] { if (hoverTimer) { UiKillTimer(hoverTimer); hoverTimer = 0; } if (gen != PreviewCloseGen() || MenuOpen()) return; PreviewOpen(Req(false), L"hover timer"); };
@@ -75,6 +82,7 @@ TaskBtn::~TaskBtn() { if (hoverTimer) UiKillTimer(hoverTimer); }
 PreviewReq TaskBtn::Req(bool touch) { return {wnd, this, e.key, e.name, e.iconKey, e.wins, touch}; }
 void TaskBtn::Update(const Entry& n, HWND fg) {
     e = n; bool act = false, fl = false;
+    { auto [id, exe] = AppIds(e); AppRecentWatch(id, exe, false); }
     for (auto& w : e.wins) { if (w.h == fg) act = true; if (w.flashing) fl = true; }
     active = act; flashing = fl && !act;
     float t = e.wins.empty() ? 0 : (active || flashing) ? 16.f : 6.f;
@@ -105,7 +113,16 @@ void TaskBtn::PaintContent(Gfx& g) {
     ImgP im = IconGet(e.iconKey, (int)lroundf((S.hoverMagnify ? 32 : 24) * g.scale));   // magnified icons are drawn from the bigger image, not stretched
     if (im) g.Image(*im, ir);
     else { g.Circle(cx, cy, 13 * iconScale, Col(K::White, 0x40)); ws l = e.name.empty() ? L"?" : ws(1, towupper(e.name[0])); g.Text(l, Rf::XYWH(cx - 13, cy - 13, 26, 26), FText(13), Col(K::White), TA::Center); }
-    if (indW > 0.1f) {
+    if (dot) {   // a ring in the bar's colour keeps the dot clear of the icon
+        float dx = cx + isz / 2 - 2, dy = cy - isz / 2 + 2; g.Circle(dx, dy, 5.5f, Col(K::Bar)); g.Circle(dx, dy, 4.f, Col(K::Accent));
+    }
+    int ps = 0; float frac = 0;
+    if (TaskProgressFor(e.wins, ps, frac)) {   // as Windows: the progress bar takes the running mark's place (green, yellow paused, red failed)
+        float y = rc.b - 1 - 3, l = cx - 12, r = cx + 12; g.FillC({l, y, r, y + 3}, Col(K::White, 0x38), 1.5f);
+        D2D1_COLOR_F c = ps == 8 ? Col(K::Amber) : ps == 4 ? Col(0xFF6B6B) : Col(K::Charge);
+        if (ps == 1) { float a = l - 8 + (Now() % 1200) / 1200.f * 32; g.FillC({std::max(a, l), y, std::min(a + 8, r), y + 3}, c, 1.5f); }
+        else if (frac > 0) g.FillC({l, y, l + 24 * frac, y + 3}, c, 1.5f);
+    } else if (indW > 0.1f) {
         float y = rc.b - 1 - 3; D2D1_COLOR_F c = flashing ? Col(K::Flash) : active ? Col(K::Accent) : Col(K::White, 0xB0);
         g.FillC({cx - indW / 2, y, cx + indW / 2, y + 3}, c, 1.5f);   // always ONE mark, as in Windows: the several-windows cue is the second card above
     }
@@ -142,11 +159,17 @@ void TaskBtn::Menu() {
     std::vector<MenuItem> m; auto self = e; auto* bar = (Bar*)wnd;
     m.push_back({self.name, 0xE8A7, [this] { Launch_(); }});
     if (e.pinned) m.push_back({L"Run as administrator", 0xE7EF, [self] { Launch(self.pin.launch, L"", true); }});
-    {   // up to 6 recent files that this app opens, from Windows' Recent folder (cached, never blocks)
-        ws exeName = Lower(FileNameOf(e.pinned && !e.pin.exe.empty() ? e.pin.exe : (e.wins.empty() ? ws() : e.wins[0].exe))); int n = 0; bool head = false;
-        if (!exeName.empty()) for (auto& r : RecentCached()) {
-            if (Lower(FileNameOf(ExecutableFor(r.ext))) != exeName) continue; if (!head) { m.push_back({L"", 0, {}, true}); head = true; }
-            ws path = r.path; m.push_back({r.name, 0xE8A5, [path] { Launch(path); }}); if (++n >= 6) break;
+    if (RecentTracking()) {   // up to 5 recent files: Windows' own list for this app, else the files of the types this app opens (both ready in memory, never blocks)
+        auto [id, exe] = AppIds(e); std::vector<MenuItem> rec;
+        for (auto& d : AppRecentFor(id, exe)) rec.push_back({d.name, (wchar_t)(d.folder ? 0xE8B7 : 0xE8A5), [d, id, exe] { AppRecentOpen(d, id, exe); }, false, false, false, d.hint, true});
+        ws exeName = Lower(FileNameOf(exe));
+        if (rec.empty() && !exeName.empty()) for (auto& r : RecentCached()) {
+            if (Lower(FileNameOf(ExecutableFor(r.ext))) != exeName || std::any_of(S.hiddenRecents.begin(), S.hiddenRecents.end(), [&](const ws& x) { return EqI(x, r.path); })) continue;   // "Remove from list" in Start counts here too
+            ws path = r.path; rec.push_back({r.name, 0xE8A5, [path] { Launch(path); }, false, false, false, {}, true}); if (rec.size() >= 5) break;
+        }
+        if (!rec.empty()) {
+            m.push_back({L"Recent", 0, {}, false, false, false, {}, false, true});
+            m.insert(m.end(), rec.begin(), rec.end());
         }
     }
     m.push_back({L"", 0, {}, true});
@@ -169,7 +192,7 @@ void TaskBtn::Menu() {
         }});
         m.push_back({e.wins.size() > 1 ? Fmt(L"Close all %d windows", (int)e.wins.size()) : L"Close window", 0xE711, [wins] { for (auto& w : wins) PostMessageW(w.h, WM_CLOSE, 0, 0); }});
     }
-    MenuShow(std::move(m), wnd->ScreenRect(this), !g_dev, wnd->scale); (void)bar;
+    int rows = (int)m.size(); MenuShow(std::move(m), wnd->ScreenRect(this), !g_dev, wnd->scale); (void)bar;
 }
 // drag to reorder (pinned only)
 bool TaskBtn::OnDown(float, float, bool) { return false; }
@@ -270,7 +293,7 @@ bool Bar::Init() {
         auto* bt = MkBox(statusBtn, Lay::H); bt->va = Al::Center; bt->gap = 4;
         for (View* v : {(View*)gNet, (View*)gVol, bt}) { v->hit = true; v->onClick = statusBtn->onClick; }   // each icon is its own hover target (its own tooltip) and still opens Quick Settings
         auto* st = MkBox(bt, Lay::Overlay); st->fw = 20; st->fh = 20; st->va = Al::Center;
-        gBattFill = MkGlyph(st, 0xEBA0, 16); gBattOutline = MkGlyph(st, 0xEBA0, 16);
+        gBattFill = st->Add(new BattGlyph(0xEBA0, 16)); gBattOutline = MkGlyph(st, 0xEBA0, 16);
         battPct = MkLabel(bt, L"", FText(12)); battPct->va = Al::Center; bt->tip = L"";
     }
     bellBtn = BarBtn(right); bellBtn->pad = Thick(8, 0); bellBtn->visible = S.notifCentre && S.notifBell; bellBtn->tip = L"Notifications"; bellBtn->onClick = [this] { TogglePanel(Panel::Notif, this); };
@@ -306,6 +329,12 @@ void Bar::Sync(const std::vector<Entry>& es, HWND fg) {
     for (size_t i = 0; i < es.size(); i++) { btns[i]->Update(es[i], fg); btns[i]->pinIndex = es[i].pinned ? (int)i : -1; }
     Relayout();
 }
+void BattShow(BattGlyph* fill, Glyph* outline, const BattState& b) {
+    int lv = b.present ? (int)lroundf(b.pct / 10.f) : 10; wchar_t base = b.present && b.charging ? 0xEBAB : 0xEBA0;
+    bool plug = b.present && b.ac && !b.charging;
+    fill->Set(base + lv); fill->SetPlug(plug); outline->Set(base); outline->Show(b.present && !plug && (b.charging || b.saver));   // Show, not visible =: a hidden view is never placed, so switching it on needs a new layout (else all green)
+    fill->col = b.present && b.charging ? Col(K::Charge) : b.present && b.saver ? Col(K::Amber) : Col(K::White);
+}
 void Bar::UpdateStatus() {
     NetState n = NetSnap(); wchar_t gn;
     if (n.airplane) gn = 0xE709;
@@ -316,9 +345,7 @@ void Bar::UpdateStatus() {
     BattState b = Battery(); View* bt = battPct->parent;
     bt->Show(b.present);
     if (b.present) {
-        int lv = (int)lroundf(b.pct / 10.f); wchar_t base = b.charging ? 0xEBAB : 0xEBA0;
-        gBattFill->Set(base + lv); gBattOutline->Set(base); gBattOutline->visible = b.charging || b.saver;
-        gBattFill->col = b.charging ? Col(K::Charge) : b.saver ? Col(K::Amber) : Col(K::White);
+        BattShow(gBattFill, gBattOutline, b);
         battPct->visible = S.showBatteryPercent; battPct->Set(Fmt(L"%d%%", b.pct));
     }
     // one tooltip per icon: a bold title, then details (see TipShow)
@@ -327,9 +354,23 @@ void Bar::UpdateStatus() {
     gNet->tip = nt;
     gVol->tip = (v.ok ? (v.device.empty() ? ws(L"Speakers") : v.device) : ws(L"Volume")) + L"\n" + (!v.ok ? ws(L"No output device") : v.muted ? ws(L"Muted") : Fmt(L"%d%%", (int)lroundf(v.vol * 100)));
     if (b.present) {
-        ws d = b.charging ? L"Charging" : b.ac ? L"Plugged in" : b.secsLeft > 0 ? Fmt(L"%d hr %d min left", b.secsLeft / 3600, b.secsLeft % 3600 / 60) : L"On battery";
+        ws d = b.charging ? L"Charging" : b.ac ? (b.pct >= 100 ? L"Fully charged" : L"Plugged in, not charging") : b.secsLeft > 0 ? Fmt(L"%d hr %d min left", b.secsLeft / 3600, b.secsLeft % 3600 / 60) : L"On battery";
         bt->tip = Fmt(L"Battery\n%d%% \u00B7 %s", b.pct, d.c_str()) + (b.saver ? L" \u00B7 Energy saver" : L"");
     }
+}
+// The wheel or a touchpad over the volume icon. The target is kept here while scrolling: Volume() answers a moment late, and reading it for each of a
+// touchpad's many small steps lost most of them.
+void Bar::VolumeWheel(float d) {
+    static float target = 0; static uint64_t at = 0; static ws dev;
+    VolState v = Volume(); if (!v.ok || d == 0) return;
+    if (Now() - at > 600 || v.device != dev) { target = v.vol * 100; dev = v.device; }   // another output took over mid-scroll: start from ITS level
+    at = Now(); target = std::clamp(target + WheelPercent(d), 0.f, 100.f);
+    AudioSetVolume(target / 100, d > 0);   // up unmutes, down leaves it muted
+    bool muted = v.muted && d < 0;
+    gVol->Set(muted || target < 0.1f ? 0xE74F : target < 34 ? 0xE993 : target < 67 ? 0xE994 : 0xE995);
+    gVol->tip = (v.device.empty() ? ws(L"Volume") : v.device) + L"\n" + Fmt(L"%d%%", (int)lroundf(target)) + (muted ? L" \u00B7 Muted" : L"");
+    TipShow(this, gVol);
+    UiOnce(1500, [] { POINT c; DWORD pid = 0; GetCursorPos(&c); GetWindowThreadProcessId(WindowFromPoint(c), &pid); if (pid != GetCurrentProcessId() && Now() - at >= 1400) TipHide(); });   // no pointer on the bar to close it by leaving
 }
 void Bar::UpdateMedia() {
     MediaState m = Media(); bool show = S.showMedia && m.active; mediaBox->Show(show); if (!show) { lastMedia.clear(); return; }
@@ -373,6 +414,13 @@ LRESULT Bar::Proc(UINT m, WPARAM w, LPARAM l) {
         break;
     }
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_CLOSE: return 0;   // Alt+F4 while the search box has the keyboard: the bar is not something to close
+    case WM_ENDSESSION: if (w && !g_dev) { SnapLayoutsRemove(); LayoutGoBack(); if (!(l & ENDSESSION_CLOSEAPP)) StayAwakeEnd(); } return 0;   // signing out or shutting down
+    case WM_MOUSEWHEEL: {   // the icon and half the gap beside it, the bar's full height
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; RECT r = ScreenRect(gVol); int pad = (int)(6 * scale);
+        if (p.x >= r.left - pad && p.x < r.right + pad) { VolumeWheel(GET_WHEEL_DELTA_WPARAM(w) / 120.f); return 0; }
+        break;
+    }
     case WM_APP + 0x55:   // appbar notification from Windows; ABN_POSCHANGED (1): the work area was recomputed (rotation, sleep, screen change), an appbar must claim its strip again or Windows leaves it out
         if (w == 1 && !g_dev) Dock::Reserve(hwnd, mon, HeightPx());
         return 0;
@@ -437,6 +485,7 @@ void BarsStop() { for (auto& b : g_bars) { RevokeDragDrop(b->hwnd); if (!g_dev) 
 void BarsSync() {
     auto snap = WinSnapshot(); auto es = BuildEntries(*snap);
     for (auto& b : g_bars) b->Sync(es, snap->fg);
+    NotifDotsSync();
     std::vector<PinInfo> pins; for (auto& e : es) if (e.pinned) pins.push_back(e.pin);
     static size_t lastN = (size_t)-1; if (pins.size() != lastN) { lastN = pins.size(); SavePinCache(pins); }
 }
@@ -450,6 +499,28 @@ Bar* BarHere() { POINT c; GetCursorPos(&c); return BarOnMonitor(MonitorFromPoint
 std::vector<Bar*> AllBars() { std::vector<Bar*> v; for (auto& b : g_bars) v.push_back(b.get()); return v; }
 TaskBtn* FindBtn(const ws& key) { for (auto& b : g_bars) for (auto* t : b->btns) if (t->e.key == key) return t; return nullptr; }
 
+// Win+1..9 (Win+Shift+number: a new window). The pins come first in the entries, in the order they sit on the bar.
+void PinHotkey(int n, bool shift) {
+    if (n < 1 || n > (int)S.taskbarPins.size()) return;
+    auto snap = WinSnapshot(); auto es = BuildEntries(*snap); Entry& e = es[n - 1];
+    HWND fg = GetForegroundWindow(), root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;   // one of its dialogs in front counts as the app
+    HWND front = nullptr; for (auto& w : e.wins) if ((w.h == fg || w.h == root) && !IsIconic(w.h)) front = w.h;
+    PinDo act = PinKeyAction((int)e.wins.size(), front != nullptr, shift);
+    Log(L"Win+%s%d: %s, %d windows, action %d", shift ? L"Shift+" : L"", n, e.name.c_str(), (int)e.wins.size(), (int)act);
+    PreviewClose(); MenuClose();
+    if (act == PinDo::Launch) {
+        static uint64_t last[10]; uint64_t now = Now(); if (now - last[n] < 800) return; last[n] = now;
+        if (!e.pin.launch.empty()) Launch(e.pin.launch);
+        return;
+    }
+    if (act == PinDo::Minimise) ShowWindowAsync(front, SW_MINIMIZE);
+    else if (act == PinDo::Focus) ForceForeground(e.wins[0].h);   // the one used last
+    else {
+        std::vector<HWND> hs; for (auto& w : e.wins) hs.push_back(w.h); std::sort(hs.begin(), hs.end());
+        size_t i = std::find(hs.begin(), hs.end(), front) - hs.begin(); ForceForeground(hs[(i + 1) % hs.size()]);
+    }
+    WinTrackerPoke();
+}
 bool TaskbarHasApp(const ws& id) { for (auto& e : S.taskbarPins) if (EqI(e, L"app:" + id)) return true; return false; }
 void TaskbarPinApp(const ws& id) { if (!TaskbarHasApp(id)) { S.taskbarPins.push_back(L"app:" + id); SaveSettingsSoon(); BarsSync(); } }
 void TaskbarUnpinApp(const ws& id) { std::erase_if(S.taskbarPins, [&](const ws& e) { return EqI(e, L"app:" + id); }); SaveSettingsSoon(); BarsSync(); }
@@ -473,12 +544,8 @@ void BarsWorkAreaUpkeep() {
             if (EqualRect(&want, &mi.rcWork)) { miss = 0; continue; }
             Log(L"bar %d (main screen): work area lost (%d..%d of %d), attempt %d", b->idx, (int)mi.rcWork.top, (int)mi.rcWork.bottom, (int)mi.rcMonitor.bottom, miss + 1);
             if (++miss <= 2) { Dock::Remove(b->hwnd); static int refused = 0; if (!Dock::Register(b->hwnd, b->mon, b->HeightPx()) && refused++ < 40) --miss; }   // Explorer still building its taskbar refuses the bar: that try does not count, ask again next second (up to 40 times)   // register again from scratch: re-sending only the position does nothing if Windows forgot the bar
-            else if (lastForce == 0 || Now() - lastForce > 60000) { lastForce = Now(); SetLastError(0); BOOL spi = SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); DWORD spiErr = GetLastError(); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
-                // probe (12 Dec, uni PC: 246+ failed attempts, only a DeskBar restart helped): did Windows refuse, or take it and get overridden?
-                MONITORINFO m2{sizeof m2}; GetMonitorInfoW(b->hmon, &m2); RECT sw{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &sw, 0); APPBARDATA ab{sizeof ab}; UINT_PTR st = SHAppBarMessage(ABM_GETSTATE, &ab);
-                Log(L"work area probe: SPI set=%d err=%lu, after: monitor work %d..%d, SPI_GETWORKAREA %d..%d, want %d..%d, hwnd visible=%d topmost=%d bar rect %d,%d,%d,%d, appbar state=%llu, bar hmon=%p primary=%p",
-                    (int)spi, spiErr, (int)m2.rcWork.top, (int)m2.rcWork.bottom, (int)sw.top, (int)sw.bottom, (int)want.top, (int)want.bottom, (int)IsWindowVisible(b->hwnd), (int)((GetWindowLongPtrW(b->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0),
-                    (int)b->mon.left, (int)b->mon.top, (int)b->mon.right, (int)b->mon.bottom, (unsigned long long)st, (void*)b->hmon, (void*)MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); }   // the appbar route was ignored: force it, but never more than once a minute
+            else if (lastForce == 0 || Now() - lastForce > 60000) { lastForce = Now(); SystemParametersInfoW(SPI_SETWORKAREA, 0, &want, 0); SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+            }   // the appbar route was ignored: force it, but never more than once a minute
             continue;
         }
         // Other screens (13 Dec 2026, Surface left of the LG): the appbar registration is REFUSED at start while Explorer is still building its taskbar and this screen was never re-registered, only forced with SPI_SETWORKAREA, which Windows handed back every 15 s (and each force made Explorer's taskbar pop up = the flashing). Same route as the main screen: register again through the appbar protocol first, SPI only as a rare fallback.

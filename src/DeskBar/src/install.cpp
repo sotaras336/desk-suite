@@ -47,11 +47,12 @@ void MakeShortcut(const ws& lnk, const ws& target, const ws& args, const ws& des
     sl->SetPath(target.c_str()); sl->SetArguments(args.c_str()); sl->SetDescription(desc.c_str()); sl->SetIconLocation(target.c_str(), 0); sl->SetWorkingDirectory(DirOf(target).c_str());
     ComPtr<IPersistFile> pf; if (SUCCEEDED(sl.As(&pf))) pf->Save(lnk.c_str(), TRUE);
 }
+// Ended with kExitQuit: a supervisor that sees its bar go this way leaves it closed instead of starting it again (update, uninstall).
 void KillOthersAt(const ws& dir) {   // by install path, never by image name: that would also kill other copies (DeskBar2, a dev build)
     HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (s == INVALID_HANDLE_VALUE) return; PROCESSENTRY32W pe{sizeof pe};
     for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe)) {
         if (pe.th32ProcessID == GetCurrentProcessId()) continue; ws p = ExePathOfPid(pe.th32ProcessID); if (p.empty() || !StartsI(p, dir + L"\\")) continue;
-        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID); if (h) { TerminateProcess(h, 0); CloseHandle(h); }
+        HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID); if (h) { TerminateProcess(h, kExitQuit); CloseHandle(h); }
     }
     CloseHandle(s);
 }
@@ -63,7 +64,7 @@ int KillStrayCopies() {
     for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe)) {
         if (pe.th32ProcessID == GetCurrentProcessId() || !EqI(pe.szExeFile, L"DeskBar.exe")) continue;
         IL(L"stopping running DeskBar: pid %lu %s", pe.th32ProcessID, ExePathOfPid(pe.th32ProcessID).c_str());
-        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID); if (h) { if (TerminateProcess(h, 0)) n++; else IL(L"  could not stop it (%lu)", GetLastError()); WaitForSingleObject(h, 2000); CloseHandle(h); }
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID); if (h) { if (TerminateProcess(h, kExitQuit)) n++; else IL(L"  could not stop it (%lu)", GetLastError()); WaitForSingleObject(h, 2000); CloseHandle(h); }
     }
     CloseHandle(s); return n;
 }
@@ -80,7 +81,7 @@ bool EvictOlderCopies() {
         if (pe.th32ProcessID == GetCurrentProcessId() || !EqI(pe.szExeFile, L"DeskBar.exe")) continue;
         ws p = ExePathOfPid(pe.th32ProcessID); if (p.empty() || StartsI(p, dir + L"\\")) continue;
         HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID); bool done = false;
-        if (h) { done = TerminateProcess(h, 0) != 0; WaitForSingleObject(h, 2000); CloseHandle(h); }
+        if (h) { done = TerminateProcess(h, kExitQuit) != 0; WaitForSingleObject(h, 2000); CloseHandle(h); }
         Log(L"an older DeskBar was running from %s: %s", p.c_str(), done ? L"stopped, this version takes over" : L"could not stop it"); if (done) n++;
     }
     CloseHandle(s);
@@ -192,6 +193,40 @@ bool EdgeSwipeSelfTest(ws& detail) {
     return ok;
 }
 
+// New program file into place. It is staged beside the old one first, so a copy that fails neither stops the running DeskBar nor damages it;
+// stop() is called only once the new file is there, and again before each retry (a copy restarted in the meantime holds the file).
+bool ReplaceProgram(const ws& from, const ws& to, const std::function<void()>& stop, int tries = 6) {
+    ws staged = to + L".new";
+    if (!CopyFileW(from.c_str(), staged.c_str(), FALSE)) { IL(L"copy failed %lu", GetLastError()); return false; }
+    for (int i = 0; i < tries; i++) {
+        stop(); if (MoveFileExW(staged.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+        IL(L"replace try %d failed %lu", i + 1, GetLastError()); Sleep(700);
+    }
+    DeleteFileW(staged.c_str()); return false;
+}
+// Switched off in Settings > "Start DeskBar when I sign in" (a missing task, or no answer, is not "off").
+bool SignInSwitchedOff() {
+    return Run(Ps(L"$t = Get-ScheduledTask -TaskName '" N_TASK L"' -ErrorAction SilentlyContinue; if ($t -and -not $t.Settings.Enabled) { 'off' }")) == 0 && g_runOut.find(L"off") != ws::npos;
+}
+// Through the sign-in task; directly when that is switched off or will not run.
+void StartBar(const ws& exe, bool viaTask) {
+    if (viaTask) { DWORD r2 = Run(Ps(L"Start-ScheduledTask -TaskName '" N_TASK L"'")); IL(L"task run rc=%lu out=%s", r2, g_runOut.c_str()); if (r2 == 0) return; }
+    DWORD r3 = Run(L"\"" + exe + L"\" --supervise", false); IL(L"direct start rc=%lu err=%s", r3, g_runOut.c_str());
+}
+
+bool ReplaceProgramSelfTest(ws& detail) {
+    ws from = DataPath(L"new.bin"), to = DataPath(L"old.bin"); DeleteFileW(from.c_str()); int stops = 0; auto stop = [&] { stops++; };
+    auto text = [&] { std::string s; ReadAll(to, s); return s; };
+    WriteAtomic(to, std::string("old"));
+    bool missing = !ReplaceProgram(from, to, stop, 1) && stops == 0 && text() == "old";   // nothing to copy: the running one is never stopped
+    WriteAtomic(from, std::string("new"));
+    HANDLE hold = CreateFileW(to.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    bool held = !ReplaceProgram(from, to, stop, 2) && stops == 2 && text() == "old" && !FileExists(to + L".new");   // can't be replaced: the old one stays whole
+    CloseHandle(hold);
+    bool done = ReplaceProgram(from, to, stop, 1) && text() == "new";
+    DeleteFileW(from.c_str()); DeleteFileW(to.c_str()); detail = Fmt(L"missing %d, held %d, replaced %d", missing, held, done); return missing && held && done;
+}
+
 int RunInstall() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); LogInit(false);
     bool yes = wcsstr(GetCommandLineW(), L"--yes") != nullptr;   // already confirmed by the user: no dialogs
@@ -205,10 +240,14 @@ int RunInstall() {
     }
 #endif
     IL(L"install start: self=%s target=%s elevated-user=%s", self, exe.c_str(), KnownFolder(FOLDERID_LocalAppData).c_str());
-    KillStrayCopies(); Sleep(500); SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    bool copied = EqI(self, exe);
-    for (int i = 0; !copied && i < 6; i++) { copied = CopyFileW(self, exe.c_str(), FALSE) != 0; if (!copied) { IL(L"copy try %d failed %lu", i + 1, GetLastError()); KillStrayCopies(); Sleep(700); } }   // a copy restarted in the meantime still holds the file
-    if (!copied) { IL(L"copy failed %lu", GetLastError()); Explorer::Restore(); if (!yes) MessageBoxW(nullptr, L"Couldn't copy DeskBar into place (is it still running?).", L"DeskBar", MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND); return 1; }   // Restore: the old bar was just stopped, never leave the user without a taskbar
+    bool off = SignInSwitchedOff();   // asked before the task is registered again, which would switch it back on (every update did)
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    bool stopped = false; auto stop = [&] { KillStrayCopies(); stopped = true; Sleep(500); };
+    if (EqI(self, exe)) stop();
+    else if (!ReplaceProgram(self, exe, stop)) {   // the old DeskBar keeps running or is started again, and the user is told (also after an update, which runs with --yes)
+        bool old = FileExists(exe); if (stopped) { Explorer::Restore(); if (old) StartBar(exe, !off); }
+        MessageBoxW(nullptr, old ? L"DeskBar couldn't put the new version in place, so you still have the previous one." : L"Couldn't copy DeskBar into place.", L"DeskBar", MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND); return 1;
+    }
     if (ContainsI(FileNameOf(self), L"bugs")) {   // the tester's setup works with ANY build: it switches reports on, then installs the newest DeskBar from GitHub if that is newer than itself
         LoadSettings(); S.bugReports = true; SaveSettingsNow();
         ws newest; if (UpdateFetchLatest(newest)) {
@@ -221,7 +260,8 @@ int RunInstall() {
     }
     DWORD rc = RegisterSignInTask(exe);
     if (rc != 0) { Log(L"install: Register-ScheduledTask failed (%lu): %s", rc, g_runOut.c_str()); IL(L"Register-ScheduledTask failed (%lu): %s", rc, g_runOut.c_str()); if (!yes) MessageBoxW(nullptr, (L"Couldn't create the sign-in task (DeskBar will still start through the Run key):\n\n" + g_runOut).c_str(), L"DeskBar", MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND); }
-    if (rc != 0) {   // no scheduled-task rights: fall back to the HKCU Run key (sign-in start is delayed by Windows, but it works)
+    if (rc == 0 && off) SetSignInTask(false);
+    if (rc != 0 && !off) {   // no scheduled-task rights: fall back to the HKCU Run key (sign-in start is delayed by Windows, but it works)
         HKEY k; if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == 0) { ws v = L"\"" + exe + L"\" --supervise"; RegSetValueExW(k, L"DeskBar", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)(v.size() + 1) * 2); RegCloseKey(k); }
     }
     if (rc == 0) {   // the task starts DeskBar: a Run value left by an older install (maybe pointing at an old copy) would only race it
@@ -231,19 +271,20 @@ int RunInstall() {
     MakeShortcut(StartMenuDir() + L"\\DeskBar.lnk", exe, L"--supervise", L"Start DeskBar"); MakeShortcut(StartMenuDir() + L"\\Uninstall DeskBar.lnk", exe, L"--uninstall", L"Remove DeskBar");
     IL(L"task create rc=%lu out=%s", rc, g_runOut.c_str());
     if (askEdge) EdgeSwipeAsk(true);   // files and shortcuts are in place; before the bar starts, so its own once-check finds it asked
-    if (rc == 0) { DWORD r2 = Run(Ps(L"Start-ScheduledTask -TaskName '" N_TASK L"'")); IL(L"task run rc=%lu out=%s", r2, g_runOut.c_str()); if (r2 != 0) rc = r2; }
-    if (rc != 0) { DWORD r3 = Run(L"\"" + exe + L"\" --supervise", false); IL(L"direct start rc=%lu err=%s", r3, g_runOut.c_str()); }
+    StartBar(exe, rc == 0 && !off);
     Sleep(4000); IL(L"DeskBar processes running from the install dir: %d", CountAt(dir));
     if (!yes) MessageBoxW(nullptr, L"DeskBar is installed and starting.", L"DeskBar", MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); return 0;
 }
 int RunUninstall() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); LogInit(false); LoadSettings();
     if (MessageBoxW(nullptr, L"Remove DeskBar and bring back the Windows taskbar?", L"DeskBar", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) return 0;
-    ws dir = InstallDir(); Run(Ps(L"Stop-ScheduledTask -TaskName '" N_TASK L"'")); KillOthersAt(dir); Sleep(700);
+    ws dir = InstallDir(); Run(Ps(L"Stop-ScheduledTask -TaskName '" N_TASK L"'")); KillOthersAt(dir); Sleep(700); StayAwakeStop(); LayoutGoBack();
     Explorer::Restore(); Sleep(400);
     Run(Ps(L"Unregister-ScheduledTask -TaskName '" N_TASK L"' -Confirm:$false")); { HKEY k; if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_WRITE, &k) == 0) { RegDeleteValueW(k, L"DeskBar"); RegCloseKey(k); } }
+    SnapLayoutsRemove();   // Windows' own drag-to-top layouts back, if DeskBar had turned them off
     if (EdgeRead().hasMarker) EdgeSwipeAsk(false);   // only when DeskBar was the one that turned them off
     RegDeleteKeyValueW(HKEY_CURRENT_USER, kAskKey, kAskVal);
+    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Classes\\AppUserModelId\\DeskSuite.DeskBar");   // the battery reminders' sender name
     ws sm = StartMenuDir(); DeleteFileW((sm + L"\\DeskBar.lnk").c_str()); DeleteFileW((sm + L"\\Uninstall DeskBar.lnk").c_str()); RemoveDirectoryW(sm.c_str());
     Run(L"cmd.exe /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + DirOf(dir) + L"\"", false);   // the folder goes once this process has ended
     MessageBoxW(nullptr, L"DeskBar was removed.", L"DeskBar", MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND); return 0;

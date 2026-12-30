@@ -6,17 +6,18 @@
 // which asks the shell. With a single worker, one slow shell answer right after boot held up every icon already saved on disk (a half-empty bar).
 namespace {
 struct Job { ws key; int px; };
-std::mutex g_mu; std::map<std::pair<ws, int>, ImgP> g_cache; std::set<std::pair<ws, int>> g_pending; std::set<std::pair<ws, int>> g_failed; std::vector<Job> g_queue, g_slow;
+std::mutex g_mu; std::map<std::pair<ws, int>, ImgP> g_cache; std::set<std::pair<ws, int>> g_pending; std::map<std::pair<ws, int>, std::pair<uint64_t, uint64_t>> g_failed; std::vector<Job> g_queue, g_slow;   // g_failed: when to ask again, and the wait that led there
 std::map<std::pair<ws, int>, uint64_t> g_used;   // last time each cached icon was asked for
-HANDLE g_ev, g_evSlow; ws g_dir;
+HANDLE g_ev, g_evSlow; ws g_dir; uint64_t g_retryMs = 30000;   // first retry of a failed icon; doubles up to an hour
 
 ws ParsingName(const ws& key) {
     if (StartsI(key, L"aum:")) return L"shell:AppsFolder\\" + key.substr(4);
     return key.substr(key.find(L':') + 1);
 }
 ws CacheName(const ws& key) {   // a program's icon changes when the file is replaced (a new build): its write time is part of the cache name
+    // Not for a network path: asking a server that is gone takes ~20 s, and this runs on the fast worker too.
     ws k = key; WIN32_FILE_ATTRIBUTE_DATA d{};
-    if (!StartsI(key, L"aum:") && GetFileAttributesExW(ParsingName(key).c_str(), GetFileExInfoStandard, &d))
+    if (!StartsI(key, L"aum:") && !PathIsNetworkPathW(ParsingName(key).c_str()) && GetFileAttributesExW(ParsingName(key).c_str(), GetFileExInfoStandard, &d))
         k += L"|" + std::to_wstring(((uint64_t)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime);
     return k;
 }
@@ -35,7 +36,8 @@ ImgP FromShell(const ws& key, int px) {
     return im;
 }
 void Finish(const Job& j, ImgP im) {
-    { std::lock_guard<std::mutex> l(g_mu); g_pending.erase({j.key, j.px}); if (im) g_cache[{j.key, j.px}] = im; else if (!g_cache.count({j.key, j.px})) g_failed.insert({j.key, j.px}); }   // the shell failing keeps the last picture, if there was one
+    { std::lock_guard<std::mutex> l(g_mu); g_pending.erase({j.key, j.px}); if (im) g_cache[{j.key, j.px}] = im; else if (!g_cache.count({j.key, j.px})) { auto& r = g_failed[{j.key, j.px}]; r.second = r.second ? std::min<uint64_t>(r.second * 2, 3600000) : g_retryMs; r.first = GetTickCount64() + r.second; }
+      if (im) g_failed.erase({j.key, j.px}); }   // the shell failing keeps the last picture, if there was one
     if (im) UiPost([] { InvalidateAllWnds(); });
 }
 bool Take(std::vector<Job>& q, Job& j) { std::lock_guard<std::mutex> l(g_mu); if (q.empty()) return false; j = q.back(); q.pop_back(); return true; }
@@ -54,6 +56,7 @@ void SlowWorker() {   // the shell
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
         Job j; if (!Take(g_slow, j)) { WaitForSingleObject(g_evSlow, INFINITE); continue; }
+        SetEvent(g_evSlow);   // more may be waiting: wake another worker before going to the shell
         Finish(j, FromShell(j.key, j.px));
     }
 }
@@ -66,13 +69,16 @@ ws IconCachedFile(const ws& key, int px) {
 void IconInit() {
     g_dir = DataPath(L"icons"); SHCreateDirectoryExW(nullptr, g_dir.c_str(), nullptr);
     g_ev = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_evSlow = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::thread(FastWorker).detach(); std::thread(SlowWorker).detach();
+    std::thread(FastWorker).detach();
+    // shortcut: four at once, so one path the shell hangs on (a disk that is gone: ~20 s) doesn't hold the rest; four dead ones still would.
+    for (int i = 0; i < 4; i++) std::thread(SlowWorker).detach();
 }
 ImgP IconGet(const ws& key, int px) {
     if (key.empty() || px <= 0) return nullptr;
     std::lock_guard<std::mutex> l(g_mu);
     auto k = std::make_pair(key, px); auto it = g_cache.find(k); if (it != g_cache.end()) { g_used[k] = GetTickCount64(); return it->second; }
-    if (!g_failed.count(k) && g_pending.insert(k).second) { g_queue.push_back({key, px}); SetEvent(g_ev); }
+    auto f = g_failed.find(k);
+    if ((f == g_failed.end() || GetTickCount64() >= f->second.first) && g_pending.insert(k).second) { g_queue.push_back({key, px}); SetEvent(g_ev); }
     return nullptr;
 }
 ws ShellNameOf(const ws& key) {
@@ -94,6 +100,23 @@ size_t IconTrim(size_t keep, uint64_t idleMs) {
     std::sort(old.begin(), old.end()); size_t freed = 0, drop = std::min(old.size(), g_cache.size() - keep);
     for (size_t i = 0; i < drop; i++) { auto& k = old[i].second; freed += g_cache[k]->px.size() * 4; g_cache.erase(k); g_used.erase(k); }
     return freed;
+}
+
+bool IconStuckSelfTest(ws& detail) {   // a path on a machine that isn't there holds the shell ~20 s: the next icon must not wait behind it
+    if (!g_ev) IconInit();
+    ws dead = L"file:\\\\10.255.255.1\\s\\a.exe", good = L"file:C:\\Windows\\System32\\notepad.exe";
+    IconGet(dead, 37); Sleep(500);
+    uint64_t t0 = GetTickCount64(); while (!IconGet(good, 39) && GetTickCount64() - t0 < 6000) Sleep(50);
+    bool ok = IconGet(good, 39) != nullptr; detail = Fmt(L"good icon after %llu ms", GetTickCount64() - t0); return ok;
+}
+
+bool IconRetrySelfTest(ws& detail) {   // an icon that failed is asked for again later, and arrives once its file is there
+    if (!g_ev) IconInit();
+    ws file = DataPath(Fmt(L"retry-test-%llu.exe", GetTickCount64()).c_str()), key = L"file:" + file; DeleteFileW(file.c_str()); g_retryMs = 200;
+    uint64_t t0 = GetTickCount64(); while (!IconSettled(key, 41) && GetTickCount64() - t0 < 5000) Sleep(50);
+    bool failed = !IconGet(key, 41); CopyFileW(L"C:\\Windows\\System32\\notepad.exe", file.c_str(), FALSE);
+    t0 = GetTickCount64(); while (!IconGet(key, 41) && GetTickCount64() - t0 < 5000) Sleep(50);
+    bool came = IconGet(key, 41) != nullptr; g_retryMs = 30000; DeleteFileW(file.c_str()); detail = Fmt(L"failed first %d, came later %d", failed, came); return failed && came;
 }
 
 bool IconTrimSelfTest(ws& detail) {   // 3 fake icons, one still held: trimming to 1 drops only the two nobody holds (real icons set aside meanwhile)

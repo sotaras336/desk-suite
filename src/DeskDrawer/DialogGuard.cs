@@ -40,7 +40,12 @@ internal static class DialogGuard
         if (SeeThrough(dlg)) { SetLayeredWindowAttributes(dlg, 0, 255, 2); SetWindowLong(dlg, -20, GetWindowLong(dlg, -20) & ~0x80000); }
         ShowWindowAsync(dlg, 5 /*SW_SHOW*/);
         SetForegroundWindow(dlg);
+        // a question it was asking while the picker stood in for it is see-through too
+        EnumWindows((h, _) => { if (GetWindow(h, 4 /*GW_OWNER*/) == dlg && SeeThrough(h)) { SetLayeredWindowAttributes(h, 0, 255, 2); SetForegroundWindow(h); } return true; }, IntPtr.Zero);
     }
+    private delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
 
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);

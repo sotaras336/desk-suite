@@ -2,7 +2,7 @@
 #include "app.h"
 #include "flyout.h"
 
-bool g_dev = true; HINSTANCE g_inst;
+bool g_dev = true, g_quiet = false; HINSTANCE g_inst;
 
 // ---------- monitors ----------
 std::vector<Mon> Monitors() {
@@ -202,7 +202,7 @@ void Launch(const ws& target, const ws& args, bool admin, const ws& dir) {
         SHELLEXECUTEINFOW e{sizeof e}; e.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_HMONITOR; e.hMonitor = screen; e.lpFile = target.c_str();   // apps that let Windows pick their place open on that screen
         e.lpParameters = args.empty() ? nullptr : args.c_str(); e.lpDirectory = dir.empty() ? nullptr : dir.c_str();
         if (admin) e.lpVerb = L"runas"; e.nShow = SW_SHOWNORMAL;
-        if (!ShellExecuteExW(&e)) Log(L"launch failed (%lu): %s", GetLastError(), target.c_str());
+        if (!ShellExecuteExW(&e)) Log(L"launch failed (%lu): \"%s\"", GetLastError(), target.c_str());   // quoted: a bug report blanks quoted names, and this can be a file of the user's
         CoUninitialize();
     }).detach();
 }

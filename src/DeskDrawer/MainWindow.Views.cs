@@ -6,12 +6,13 @@ public partial class MainWindow
 {
     private bool _applyingView;
 
-    private static string ViewKey(string p) => p.TrimEnd('\\').ToLowerInvariant();
+    private static string ViewKey(string p) => IsSearch(p) ? SearchTag : p.TrimEnd('\\').ToLowerInvariant();   // all searches share one view
 
     private FolderView ViewFor(string? path)
     {
+        if (IsUsage(path)) return new FolderView { Sort = "Size", Asc = false, Mode = "Details", Icon = _settings.IconSize };   // biggest first, always a list
         FolderView v;
-        if (path != null && !IsVirtual(path) && _settings.Folders.TryGetValue(ViewKey(path), out var saved)) v = saved;
+        if (path != null && !IsPage(path) && _settings.Folders.TryGetValue(ViewKey(path), out var saved)) v = saved;
         else if (path != null && ViewKey(path) == ViewKey(KnownDownloads())) v = new FolderView { Sort = "Date modified", Asc = false, Group = "Date modified", Mode = _settings.ViewMode, Icon = _settings.IconSize };
         else v = new FolderView { Sort = _settings.SortKey, Asc = _settings.SortAscending, Group = _settings.GroupBy, Mode = _settings.ViewMode, Icon = _settings.IconSize };
         return App.ForcedView == null ? v : new FolderView { Sort = v.Sort, Asc = v.Asc, Group = v.Group, Mode = App.ForcedView, Icon = v.Icon };
@@ -34,7 +35,7 @@ public partial class MainWindow
     /// Saves what you just chose (sort, group, layout) for the open folder only.
     private void RememberView()
     {
-        if (_applyingView || _tab?.Current is not { } p || IsVirtual(p)) return;
+        if (_applyingView || _tab?.Current is not { } p || IsPage(p) || IsUsage(p)) return;
         _settings.Folders[ViewKey(p)] = new FolderView { Sort = _sortKey, Asc = _sortAsc, Group = _groupBy, Mode = _viewMode, Icon = _iconSize };
     }
 }

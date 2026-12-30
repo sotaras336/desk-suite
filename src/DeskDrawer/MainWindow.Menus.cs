@@ -19,6 +19,11 @@ public partial class MainWindow
     {
         if (Mtp.Is(_tab.Current)) { PhoneMenu(null); return; }
         if (Places.Is(_tab.Current)) { PlacesMenu(null); return; }
+        if (InUsage)
+        {
+            var um = new ContextMenu(); _lastMenu = um; um.Items.Add(MI("Count again", "", ReloadActive, "F5"));
+            um.PlacementTarget = List; um.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; um.IsOpen = true; return;
+        }
         if (IsVirtual(_tab.Current) || _tab.Current is not { } dir) return;
         var m = new ContextMenu(); _lastMenu = m; var it = m.Items;
         var view = MI("View", "", () => { }); AddViewModeItems(view.Items); it.Add(view);
@@ -26,6 +31,7 @@ public partial class MainWindow
         var group = MI("Group by", "", () => { }); AddGroupItems(group.Items); it.Add(group);
         it.Add(new Separator());
         if (_undo.Count > 0) it.Add(MI("Undo " + _undo[^1].Label, "", Undo, "Ctrl+Z"));
+        if (_redo.Count > 0) it.Add(MI("Redo " + _redo[^1].Label, "\uE7A6", Redo, "Ctrl+Y"));
         it.Add(MI("Refresh", "", ReloadActive, "F5"));
         it.Add(MI("Paste", "", () => Paste(dir), "Ctrl+V", enabled: ShellOps.ReadClipboard() != null));
         it.Add(new Separator());
@@ -34,6 +40,7 @@ public partial class MainWindow
         bool pinned = _pinned.Contains(dir);
         it.Add(MI(pinned ? "Unpin from Home" : "Pin to Home", "", () => TogglePin(dir, !pinned)));
         it.Add(MI("Open in Terminal", "", () => OpenTerminal(dir)));
+        AddUsageItem(it, dir);
         it.Add(MI("Copy folder path", "", () => { try { Clipboard.SetText("\"" + dir + "\""); } catch { } }));
         it.Add(new Separator());
         it.Add(MI("Properties", "", ShowProperties, "Alt+Enter"));
@@ -52,6 +59,7 @@ public partial class MainWindow
             it.Add(MI("Copy", "", () => CopySelection(false), "Ctrl+C"));
             if (sel.Count == 1 && sel[0].IsDir) it.Add(MI("Paste into folder", "", () => Paste(sel[0].FullPath), "Ctrl+V", enabled: ShellOps.ReadClipboard() != null));
             it.Add(new Separator());
+            if (sel.Count == 1 && !PhoneStorage(sel[0].FullPath)) it.Add(MI("Rename", "\uE8AC", RenameSelection, "F2"));
             it.Add(MI("Delete", "", () => DeleteSelection(false), "Del"));
         }
         else
@@ -61,7 +69,10 @@ public partial class MainWindow
             it.Add(new Separator());
             it.Add(MI("Refresh", "", ReloadActive, "F5"));
             it.Add(MI("Paste", "", () => Paste(dir), "Ctrl+V", enabled: ShellOps.ReadClipboard() != null));
+            if (_undo.Count > 0) it.Add(MI("Undo " + _undo[^1].Label, "\uE7A7", Undo, "Ctrl+Z"));
+            if (PhoneFolder(dir)) { it.Add(new Separator()); it.Add(MI("New folder", "\uE8F4", NewFolderOnPhone, "Ctrl+Shift+N")); }
         }
+        it.Add(new Separator()); it.Add(MI("Properties", "", ShowProperties, "Alt+Enter"));
         m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
     }
 
@@ -74,6 +85,7 @@ public partial class MainWindow
             string p = sel[0].FullPath; bool pinned = _pinned.Contains(p);
             items.Add(MI(pinned ? "Unpin from Home" : "Pin to Home", "", () => TogglePin(p, !pinned)));
             items.Add(MI("Open in Terminal", "", () => OpenTerminal(p)));
+            AddUsageItem(items, p);
         }
         var paths = sel.Select(x => x.FullPath).ToList();
         items.Add(MI("Compress to ZIP file", "", () => Zip(paths)));
@@ -108,6 +120,7 @@ public partial class MainWindow
     /// Folder, Shortcut, then every "New" type this PC has (Word, Excel, ZIP folder, bitmap...), each with its own icon.
     private void AddNewItems(ItemCollection items)
     {
+        if (Mtp.Is(_tab.Current)) { items.Add(MI("Folder", "\uE8B7", () => NewItem(true), "Ctrl+Shift+N")); return; }   // a phone takes folders only
         items.Add(MI("Folder", "", () => NewItem(true), "Ctrl+Shift+N"));
         items.Add(MI("Shortcut", "", NewShortcut));
         items.Add(new Separator());
@@ -129,7 +142,7 @@ public partial class MainWindow
             string p = make(_tab.Current); UndoNew(p);
             _tab.SelectAfterLoad = new HashSet<string>(new[] { p }, StringComparer.OrdinalIgnoreCase); _tab.RenameAfterLoad = p; LoadTab(_tab);
         }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
     }
 
     /// Windows' own "Create shortcut" wizard, started the way File Explorer starts it: on an empty .lnk it then fills in.
@@ -141,7 +154,7 @@ public partial class MainWindow
             string p = ShellOps.Unique(_tab.Current, "New shortcut", ".lnk"); File.WriteAllBytes(p, Array.Empty<byte>());
             Process.Start(new ProcessStartInfo("rundll32.exe", "appwiz.cpl,NewLinkHere " + p) { UseShellExecute = false });
         }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
     }
 
     // ---------- group by ----------
@@ -155,7 +168,7 @@ public partial class MainWindow
     {
         if (t.View == null || t.Entries == null) return;
         t.ViewSig = ViewSig();
-        bool rel = t.ByRelevance && IsSearch(t.Current);   // best match first: no headings, until a column is clicked
+        bool rel = t.ByRelevance && (IsSearch(t.Current) || IsUsage(t.Current));   // best match first: no headings, until a column is clicked
         if (_groupBy.Length > 0 && !rel) foreach (var e in t.Entries) (e.Group, e.GroupRank) = GroupOf(e, _groupBy);
         using (t.View.DeferRefresh())
         {
@@ -194,21 +207,30 @@ public partial class MainWindow
 
     // ---------- pins (shared with File Explorer's Quick access) ----------
 
-    private void RefreshPins(bool reloadHome = false)
+    private void RefreshPins(bool reloadHome = false, string? gone = null)
     {
         Pinned.Read(list =>
         {
-            _pinned.Clear(); foreach (var (_, p) in list) _pinned.Add(p);
-            if (list.Count > 0 && _quick != null)
-            {
-                _quick.Items.Clear();
-                foreach (var (name, path) in list) { var n = Node(name, path, "", lazy: true); _quick.Items.Add(n); ExactIcon(n); }
-            }
+            ShowPins(list, gone);
             if (reloadHome) foreach (var t in _tabs) if (t.Current is HomeTag or QuickTag) LoadTab(t);
         });
     }
 
-    private void TogglePin(string path, bool pin) => Pinned.SetPinned(path, pin, () => { RefreshPins(reloadHome: true); Flash(pin ? "Pinned to Home" : "Unpinned from Home"); });
+    internal void ShowPins(List<(string Name, string Path)> list, string? gone = null)
+    {
+        _pinned.Clear(); foreach (var (_, p) in list) _pinned.Add(p);
+        if (list.Count > 0 && _quick != null)
+        {
+            _quick.Items.Clear();
+            foreach (var (name, path) in list) { var n = Node(name, path, "", lazy: true); _quick.Items.Add(n); ExactIcon(n); }
+        }
+        else if (gone != null && _quick != null)   // the last pin was unpinned: an empty list can also be a failed read, so only that one is taken out
+            foreach (var n in _quick.Items.OfType<TreeViewItem>().Where(n => string.Equals(n.Tag as string, gone, StringComparison.OrdinalIgnoreCase)).ToList()) _quick.Items.Remove(n);
+    }
+
+    internal List<string> PinTags() => _quick?.Items.OfType<TreeViewItem>().Select(n => n.Tag as string ?? "").ToList() ?? new();
+
+    private void TogglePin(string path, bool pin) => Pinned.SetPinned(path, pin, () => { RefreshPins(reloadHome: true, gone: pin ? null : path); Flash(pin ? "Pinned to Home" : "Unpinned from Home"); });
 
     private void OpenTerminal(string dir)
     {
@@ -216,7 +238,7 @@ public partial class MainWindow
         catch
         {
             try { Process.Start(new ProcessStartInfo("powershell.exe") { WorkingDirectory = dir, UseShellExecute = true }); }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
         }
     }
 

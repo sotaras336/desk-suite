@@ -5,9 +5,8 @@ using System.Windows;
 
 namespace DeskDrawer;
 
-/// File operations done by the Windows shell itself (SHFileOperation): the same progress, conflict ("replace / skip / keep both") and
-/// Recycle Bin behaviour as File Explorer, and the same clipboard format, so copy in DeskDrawer / paste in Explorer (and back) just works.
-public static class ShellOps
+/// File operations done by the Windows shell's own copy engine (FileJob), with DeskDrawer's own windows: the same Recycle Bin behaviour as File Explorer, and the same clipboard format, so copy in DeskDrawer / paste in Explorer (and back) just works.
+public static partial class ShellOps
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEOPSTRUCT
@@ -22,17 +21,18 @@ public static class ShellOps
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
 
     private const uint FO_MOVE = 1, FO_COPY = 2, FO_DELETE = 3;
-    private const ushort FOF_SILENT = 0x4, FOF_RENAMEONCOLLISION = 0x8, FOF_NOCONFIRMATION = 0x10, FOF_ALLOWUNDO = 0x40, FOF_NOCONFIRMMKDIR = 0x200, FOF_WANTNUKEWARNING = 0x4000;
+    private const ushort FOF_SILENT = 0x4, FOF_RENAMEONCOLLISION = 0x8, FOF_NOCONFIRMATION = 0x10, FOF_ALLOWUNDO = 0x40, FOF_NOCONFIRMMKDIR = 0x200, FOF_WANTNUKEWARNING = 0x4000, FOF_NOERRORUI = 0x400;
 
     /// Tests set this: no dialogs, no confirmations.
     public static bool Silent;
     /// Why the last operation failed, for the status bar; null when it worked or you cancelled it yourself.
     public static string? LastError;
+    public static bool Cancelled;   // the last operation stopped because you said no to one of its questions (then there is no error to show)
 
     // IFileOperation: the copy engine File Explorer itself has used since Vista. Unlike the old SHFileOperation it is not limited to 260-character paths, it reports
     // a real error instead of a private code, and its copies, moves and deletes land in Explorer's own undo list.
     [ComImport, Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOperation   // every method declared, in vtable order: a missing one would shift the rest onto the wrong call
+    internal interface IFileOperation   // every method declared, in vtable order: a missing one would shift the rest onto the wrong call
     {
         [PreserveSig] int Advise(IntPtr sink, out uint cookie);
         [PreserveSig] int Unadvise(uint cookie);
@@ -56,74 +56,72 @@ public static class ShellOps
         [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
     }
     private static readonly Guid ClsidFileOperation = new("3AD05575-8857-4850-9277-11B85BDB8E09");
-    private const uint FOFX_ADDUNDORECORD = 0x20000000, FOFX_RECYCLEONDELETE = 0x00080000, FOFX_SHOWELEVATIONPROMPT = 0x00040000, FOF_NOERRORUI = 0x400;
-    private const int Cancelled = unchecked((int)0x800704C7), CancelledCopy = unchecked((int)0x80270000);   // ERROR_CANCELLED, COPYENGINE_E_USER_CANCELLED
+    internal static IFileOperation NewOperation() => (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(ClsidFileOperation)!)!;
 
     private static bool Run(uint func, IEnumerable<string> from, string? to, ushort flags, IntPtr owner)
     {
         var list = from.ToList(); if (list.Count == 0) return true;
-        uint f = flags | FOFX_ADDUNDORECORD | FOFX_SHOWELEVATIONPROMPT;
-        if (func == FO_DELETE && (flags & FOF_ALLOWUNDO) != 0) f |= FOFX_RECYCLEONDELETE;
-        if (Silent) f |= FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI;
-        int hr = 0; bool aborted = false; string? missing = null;
-        void Work()
-        {
-            IFileOperation? op = null;
-            try
-            {
-                op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(ClsidFileOperation)!)!;
-                IShellItem? dest = null;
-                if ((hr = op.SetOperationFlags(f)) < 0) return; if (owner != IntPtr.Zero) op.SetOwnerWindow(owner);
-                if (to != null && ((dest = Mtp.Open(to, out hr)) == null || hr < 0)) { missing = to; return; }
-                foreach (var p in list)
-                {
-                    var item = Mtp.Open(p, out hr); if (item == null || hr < 0) { missing = p; return; }   // nothing has been done yet: the whole job is refused, not half of it
-                    hr = func == FO_DELETE ? op.DeleteItem(item, IntPtr.Zero) : func == FO_MOVE ? op.MoveItem(item, dest!, null, IntPtr.Zero) : op.CopyItem(item, dest!, null, IntPtr.Zero);
-                    if (hr < 0) return;
-                }
-                hr = op.PerformOperations(); op.GetAnyOperationsAborted(out aborted);
-            }
-            catch (Exception ex) { hr = ex.HResult < 0 ? ex.HResult : unchecked((int)0x80004005); }
-            finally { if (op != null) Marshal.FinalReleaseComObject(op); }
-        }
-        // the shell's file engine wants a single-threaded apartment; callers are on a pool thread (RunOp) or the window's own thread
-        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) Work();
-        else { var t = new Thread(Work) { IsBackground = true, Name = "DeskDrawer file operation" }; t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(); }
-        bool cancelled = aborted || hr == Cancelled || hr == CancelledCopy;
-        LastError = hr >= 0 || cancelled ? null : missing != null ? $"Can't find “{Path.GetFileName(missing.TrimEnd('\\'))}”. It may have been moved or deleted." : "Windows couldn't finish that: " + Explain(hr);
-        return hr >= 0 && !aborted;
+        bool ok = new FileJob(func, list, to, flags, owner).Run(out var error);
+        LastError = error; if (!ok && error == null) Cancelled = true; return ok;
     }
 
     /// Windows' own sentence for an error ("Access is denied.", "The file name is too long."); the bare number only when it has none.
     internal static string Explain(int hr)
     {
+        if (hr == unchecked((int)0x8007007A)) return "The name is too long.";   // what the copy engine says for a name over about 250 characters
         string? m = null; try { m = Marshal.GetExceptionForHR(hr)?.Message; } catch { }
         return string.IsNullOrWhiteSpace(m) || m.Contains("HRESULT", StringComparison.OrdinalIgnoreCase) ? $"error 0x{hr:X8}" : m.Trim();
+    }
+
+    /// Shell work on a single-threaded apartment thread (the shell wants one), waiting for the WORK. The threads are kept and used again, never ended:
+    /// ending a thread that has used the shell waits for .NET's clean-up thread, which a hung add-in can block for good (Google Drive's menu add-in,
+    /// 28 Dec: a paste stayed on "Working…" and a Recycle Bin restore never came back, though the files had moved).
+    internal static void RunSta(Action work)
+    {
+        StaWorker? w; lock (_sta) _sta.TryPop(out w);
+        (w ??= new StaWorker()).Run(work);
+        lock (_sta) _sta.Push(w);
+    }
+    private static readonly Stack<StaWorker> _sta = new();   // the idle ones: never more than ran at the same time
+
+    private sealed class StaWorker
+    {
+        private readonly AutoResetEvent _go = new(false), _done = new(false);   // a wait on this kind of thread still delivers calls into it
+        private Action? _work;
+
+        public StaWorker()
+        {
+            var t = new Thread(() => { while (true) { _go.WaitOne(); try { _work!(); } finally { _work = null; _done.Set(); } } }) { IsBackground = true, Name = "DeskDrawer shell work" };
+            t.SetApartmentState(ApartmentState.STA); t.Start();
+        }
+
+        public void Run(Action work) { _work = work; _go.Set(); _done.WaitOne(); }
     }
 
     /// Undo for a delete: puts the items back where they were, from the Recycle Bin. Takes the newest copy of each path.
     public static bool RestoreFromRecycleBin(IEnumerable<string> paths)
     {
-        var want = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase); int back = 0;
-        var t = new Thread(() =>
+        var want = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase); var keys = new List<string>();
+        RunSta(() =>
         {
             try
             {
                 dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!, bin = shell.NameSpace(10);   // 10 = the Recycle Bin
-                var found = new Dictionary<string, (DateTime When, dynamic Item)>(StringComparer.OrdinalIgnoreCase);
+                var found = new Dictionary<string, (DateTime When, string Key)>(StringComparer.OrdinalIgnoreCase);
                 foreach (dynamic item in bin.Items())
                 {
                     string from = Path.Combine((string)bin.GetDetailsOf(item, 1), (string)item.ExtendedProperty("System.FileName"));   // column 1 = where it came from
                     if (!want.Contains(from)) continue;
                     DateTime when = item.ExtendedProperty("System.Recycle.DateDeleted") is DateTime d ? d : DateTime.MinValue;
-                    if (!found.TryGetValue(from, out var old) || when >= old.When) found[from] = (when, item);
+                    if (!found.TryGetValue(from, out var old) || when >= old.When) found[from] = (when, Places.BinTag + (string)item.Path);
                 }
-                foreach (var f in found.Values) { f.Item.InvokeVerb("undelete"); back++; }
+                keys.AddRange(found.Values.Select(f => f.Key));
             }
             catch { }
         });
-        t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join();
-        return back > 0;
+        int back = keys.Count == 0 ? 0 : Places.Restore(keys);
+        if (back > 0 && back < want.Count) LastError = $"Restored {back:N0} of {want.Count:N0}. The others weren't restored";
+        return back > 0 && back == want.Count;
     }
 
     public static bool Copy(IEnumerable<string> src, string destDir, IntPtr owner, bool keepBothOnCollision = false) =>
@@ -162,14 +160,35 @@ public static class ShellOps
         var data = new DataObject();
         if (paths.Any(Mtp.Is)) data.SetData(Mtp.Format, string.Join('\n', paths)); else data.SetFileDropList(sc);   // a phone's items have no path File Explorer could use
         data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 5)));   // 2 = move, 5 = copy
-        Clipboard.SetDataObject(data, true);
+        Put(data);
+    }
+
+    // The self-test uses a clipboard of its own: the real one belongs to the person at the PC, and any program can write to it or hold it open mid-check.
+    internal static bool OwnClipboard;
+    internal static long HeldUntil;   // own clipboard only: "another program has it open" until this Environment.TickCount64
+    private static DataObject? _own; private static uint _ownNumber;
+    private static bool Held => Environment.TickCount64 < HeldUntil;
+
+    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
+    /// Changes whenever anything writes to the clipboard.
+    internal static uint ClipboardNumber => OwnClipboard ? _ownNumber : GetClipboardSequenceNumber();
+    /// Are there files on the clipboard? Answers even while another program has it open (reading it does not).
+    internal static bool ClipboardHasFiles => OwnClipboard ? _own != null : IsClipboardFormatAvailable(15 /* CF_HDROP */) || IsClipboardFormatAvailable((uint)DataFormats.GetDataFormat(Mtp.Format).Id);
+
+    /// Null empties it. Throws when another program keeps it open.
+    internal static void Put(DataObject? data)
+    {
+        if (!OwnClipboard) { if (data == null) Clipboard.Clear(); else Clipboard.SetDataObject(data, true); return; }
+        if (Held) throw new ExternalException("the clipboard is held (self-test)");
+        _own = data; _ownNumber++;
     }
 
     public static (List<string> Paths, bool Cut)? ReadClipboard()
     {
         try
         {
-            var d = Clipboard.GetDataObject();
+            var d = OwnClipboard ? (Held ? null : _own) : Clipboard.GetDataObject();
             if (d == null || !(d.GetDataPresent(DataFormats.FileDrop) || d.GetDataPresent(Mtp.Format))) return null;
             var paths = (d.GetData(Mtp.Format) as string)?.Split('\n').ToList() ?? (d.GetData(DataFormats.FileDrop) as string[])?.ToList(); if (paths == null || paths.Count == 0) return null;
             bool cut = false;

@@ -154,15 +154,25 @@ void BtSubtitleRefresh() {
     NetState s; { std::lock_guard<std::mutex> l(g_mu); s = g_net; } if (s.btSubtitle != sub) { s.btSubtitle = sub; Publish(s); }
 }
 
+// The radios and the Wi-Fi adapter as they are now. Runs at start and whenever one is plugged in or pulled out (they used to be read once).
+void FindRadios() {
+    Radio wifi{nullptr}, bt{nullptr};
+    for (auto r : Radio::GetRadiosAsync().get()) { if (r.Kind() == RadioKind::WiFi && !wifi) wifi = r; if (r.Kind() == RadioKind::Bluetooth && !bt) bt = r; }
+    g_wifiRadio = wifi; g_btRadio = bt; { std::lock_guard<std::mutex> l(g_adMu); g_adapter = nullptr; }
+    if (wifi) wifi.StateChanged([](auto&&, auto&&) { QueueRefresh(); });
+    if (bt) bt.StateChanged([](auto&&, auto&&) { QueueRefresh(); Post(BtSubtitleRefresh); });
+}
 void Loop() {
     init_apartment(apartment_type::multi_threaded);
     try {
         winrt::Windows::Networking::Connectivity::NetworkInformation::NetworkStatusChanged([](auto&&) { QueueRefresh(); });
         if (Radio::RequestAccessAsync().get() == RadioAccessStatus::Allowed) {
-            for (auto r : Radio::GetRadiosAsync().get()) {
-                if (r.Kind() == RadioKind::WiFi && !g_wifiRadio) { g_wifiRadio = r; r.StateChanged([](auto&&, auto&&) { QueueRefresh(); }); }
-                if (r.Kind() == RadioKind::Bluetooth && !g_btRadio) { g_btRadio = r; r.StateChanged([](auto&&, auto&&) { QueueRefresh(); Post(BtSubtitleRefresh); }); }
-            }
+            FindRadios();
+            static auto radios = winrt::Windows::Devices::Enumeration::DeviceInformation::CreateWatcher(Radio::GetDeviceSelector());
+            static std::atomic<bool> queued{false};
+            auto changed = [] { if (!queued.exchange(true)) Post([] { Sleep(500); queued = false; FindRadios(); RefreshNow(); BtSubtitleRefresh(); SysNotify(); }); };
+            radios.Added([changed](auto&&, auto&&) { changed(); }); radios.Removed([changed](auto&&, auto&&) { changed(); }); radios.Updated([](auto&&, auto&&) {});
+            radios.Start();
         }
     } catch (hresult_error const& e) { Log(L"net start: %s", e.message().c_str()); }
     try {   // a paired device connected, dropped, was added or forgotten: Windows tells us, and the tile's "2 devices" and the page follow at once (they used to go stale until the page was opened)
@@ -398,7 +408,7 @@ void BtPair(const ws& id, std::function<void(int)> cb) {
             using namespace winrt::Windows::Devices::Enumeration;
             auto di = DeviceInformation::CreateFromIdAsync(id).get();
             auto s = di.Pairing().PairAsync().get().Status();
-            if (s == DevicePairingResultStatus::Failed) {   // the simple call fails for a desktop app when the device needs a confirmation: ask again and confirm it ourselves
+            if (s == DevicePairingResultStatus::Failed) {   // test: the simple call may fail because a desktop app has to confirm the pairing itself
                 auto c = di.Pairing().Custom(); auto tok = c.PairingRequested([](auto&&, DevicePairingRequestedEventArgs const& a) { a.Accept(); });
                 s = c.PairAsync(DevicePairingKinds::ConfirmOnly).get().Status(); c.PairingRequested(tok);
             }

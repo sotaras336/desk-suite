@@ -27,11 +27,16 @@ internal static class Reach
         if (string.IsNullOrEmpty(path)) return false;
         if (IsLocalDisk(path)) return exists(path);
         string root = RootOf(path);
+        if (CardSlots.KnownEmpty(root)) return false;   // an empty card slot: asking it again takes seconds
         if (Dead.TryGetValue(root, out long when)) { if (Environment.TickCount64 - when < RememberMs) return false; Dead.TryRemove(root, out _); }
         var t = Task.Run(() => { try { return exists(path); } catch { return false; } });
         if (t.Wait(WaitMs)) return t.Result;
         Dead[root] = Environment.TickCount64; return false;   // still waiting: the place is not answering
     }
+
+    /// True when the place did not answer at all (switched off, unplugged), as opposed to answering "no".
+    internal static bool Silent(string path) => Dead.ContainsKey(RootOf(path));
+    internal static void Forget(string root) => Dead.TryRemove(root, out _);
 
     internal static bool Dir(string path) => Ask(path, Directory.Exists);
     internal static bool File(string path) => Ask(path, System.IO.File.Exists);

@@ -57,6 +57,23 @@ public partial class MainWindow
             var moved = NotLanded(new[] { (Path.Combine(s, "moved away"), Path.Combine(d, "moved away"), true), skipped }, move: true);
             check("move count: what is still where it was was not moved", moved.SequenceEqual(new[] { skipped.Item1 }), "");
 
+            // shell work hands back when the WORK is done, on threads that are kept (ending one can hang behind a stuck add-in)
+            {
+                var threads = new HashSet<int>(); int ran = 0; var all = Task.Run(() => { for (int i = 0; i < 100; i++) ShellOps.RunSta(() => { threads.Add(Environment.CurrentManagedThreadId); ran++; }); });
+                check("shell work: 100 in a row all come back, on the same thread", all.Wait(10000) && ran == 100 && threads.Count <= 3, $"{ran} ran on {threads.Count} threads");
+            }
+
+            // many real copies and moves in a row: each one reports back, nothing is left half moved
+            {
+                string from = Path.Combine(s, "many from"), to = Path.Combine(d, "many to"), back = Path.Combine(d, "many back"); foreach (var made in new[] { from, to, back }) Directory.CreateDirectory(made);
+                var files = Enumerable.Range(0, 40).Select(i => F(from, "m" + i, "file " + i)).ToList(); int ok = 0, wrong = 0;
+                var all = Task.Run(() => { for (int i = 0; i < 40; i++) { if (ShellOps.Copy(new[] { files[i] }, to, IntPtr.Zero)) ok++; if (ShellOps.Move(new[] { Path.Combine(to, "m" + i) }, back, IntPtr.Zero)) ok++; } });
+                bool finished = all.Wait(60000);
+                for (int i = 0; i < 40; i++) if (!File.Exists(files[i]) || File.Exists(Path.Combine(to, "m" + i)) || !File.Exists(Path.Combine(back, "m" + i)) || File.ReadAllText(Path.Combine(back, "m" + i)) != "file " + i) wrong++;
+                using var me = System.Diagnostics.Process.GetCurrentProcess();
+                check("shell work: 40 copies and 40 moves all report back and every file is where it belongs", finished && ok == 80 && wrong == 0, $"{ok} of 80 reported, {wrong} files wrong, {me.Threads.Count} threads");
+            }
+
             // a real cut and paste: stopped (a file is missing) keeps the cut, finished clears it
             string a = F(s, "a.txt", "a"), gone = Path.Combine(s, "not there.txt");
             ShellOps.SetClipboard(new[] { a, gone }, cut: true); Paste(d); until(() => Status.Text != "Working…", 8000); pump(600);
@@ -64,6 +81,15 @@ public partial class MainWindow
             check("cut then paste that fails keeps the cut", File.Exists(a) && c is { Cut: true } x && x.Paths.Contains(a), Status.Text);
             ShellOps.SetClipboard(new[] { a }, cut: true); Paste(d); until(() => File.Exists(Path.Combine(d, "a.txt")) && ShellOps.ReadClipboard() == null, 8000); pump(300);
             check("cut then paste that works clears the clipboard", !File.Exists(a) && File.Exists(Path.Combine(d, "a.txt")) && ShellOps.ReadClipboard() == null, Status.Text);
+
+            // another program has the clipboard open just as the move ends: the cut still goes once it lets go
+            string h = F(s, "held.txt", "h"); ShellOps.SetClipboard(new[] { h }, cut: true); Paste(d); ShellOps.HeldUntil = Environment.TickCount64 + 700;
+            until(() => Environment.TickCount64 > ShellOps.HeldUntil && ShellOps.ReadClipboard() == null, 8000); pump(300);
+            check("clipboard held by another program during a paste: the cut is cleared once it lets go", !File.Exists(h) && ShellOps.ReadClipboard() == null, Status.Text);
+            // something copied while the files were still moving stays
+            string late = F(s, "late.txt", "l"); ShellOps.SetClipboard(new[] { late }, cut: true); Paste(d); ShellOps.SetClipboard(new[] { a }, cut: false);
+            until(() => File.Exists(Path.Combine(d, "late.txt")), 8000); pump(600);
+            check("copied during a move: stays on the clipboard", ShellOps.ReadClipboard() is { Cut: false } k && k.Paths.Contains(a), Status.Text);
         }
 
         // ---- a phone file that is edited (a folder stands in for the phone) ----

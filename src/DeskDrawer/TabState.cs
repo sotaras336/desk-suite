@@ -22,6 +22,7 @@ public sealed class TabState : INotifyPropertyChanged
     public bool ByRelevance, Searching, UsedIndex, ForceLive;   // UsedIndex: the results came from DeskBar's list; ForceLive: the "Search live" button was pressed
     public CancellationTokenSource? SearchStop;   // the Stop button: ends the search, keeps what it found
     public string SearchTitle = "", SearchDetail = "";
+    internal UsageScan? Usage;   // the disk-space count this tab is showing (MainWindow.Usage.cs)
 
     private string _title = "New tab"; private bool _active;
     public string Title { get => _title; set { _title = value; Raise(nameof(Title)); } }

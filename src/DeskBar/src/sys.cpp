@@ -12,21 +12,37 @@ BattState Battery() { std::lock_guard<std::mutex> l(g_mu); return g_batt; }
 void SysOnChange(std::function<void()> f) { g_onChange = std::move(f); }
 void SysPoke() { if (g_pokeEv) SetEvent(g_pokeEv); }
 
+BattState BattFrom(const SYSTEM_POWER_STATUS& s) {
+    BattState b;
+    b.present = s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100; b.ac = s.ACLineStatus == 1;
+    b.pct = s.BatteryLifePercent <= 100 ? s.BatteryLifePercent : 100; b.charging = b.ac && b.present && b.pct < 100 && (s.BatteryFlag & 8);   // 8 = really charging; plugged in but held at a limit is not
+    b.secsLeft = s.BatteryLifeTime == (DWORD)-1 ? -1 : (int)s.BatteryLifeTime;
+    return b;
+}
+
+bool ChargeHold::Step(bool ac, bool flag, uint64_t now) {
+    if (!ac) { *this = {}; return false; }
+    if (!flag) { lost = seen; since = 0; return false; }
+    seen = true; if (!since) since = now;
+    return !lost || now - since >= 30000;
+}
+
 static void BatteryLoop() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ChargeHold hold; int kind = -1; uint64_t saverAt = 0; bool poked = true;
     for (;;) {
         SYSTEM_POWER_STATUS s{}; BattState b;
-        if (GetSystemPowerStatus(&s)) {
-            b.present = s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100; b.ac = s.ACLineStatus == 1;
-            b.pct = s.BatteryLifePercent <= 100 ? s.BatteryLifePercent : 100; b.charging = b.ac && b.present && b.pct < 100;
-            b.secsLeft = s.BatteryLifeTime == (DWORD)-1 ? -1 : (int)s.BatteryLifeTime;
-        }
+        if (GetSystemPowerStatus(&s)) b = BattFrom(s);
+        b.charging = hold.Step(b.ac, b.charging, Now());
+        const int k = b.charging ? 2 : b.ac ? 1 : 0;
+        if (b.present && k != kind) { kind = k; Log(L"battery: %s, %d%% (Windows says line %u, flags %u)", k == 2 ? L"charging" : k == 1 ? L"plugged in, not charging" : L"on battery", b.pct, s.ACLineStatus, s.BatteryFlag); }
         // Energy Saver can be flipped by DeskMode, Settings or a key: watch it so the icon follows within ~2 s
-        int sv = EnergySaverIsOn(); b.saver = sv >= 0 ? sv == 1 : g_batt.saver;
+        int sv = -1; if (poked || Now() - saverAt >= 2000) { sv = EnergySaverIsOn(); saverAt = Now(); }
+        b.saver = sv >= 0 ? sv == 1 : g_batt.saver;
         bool ch;
         { std::lock_guard<std::mutex> l(g_mu); ch = memcmp(&b, &g_batt, sizeof b) != 0; g_batt = b; }
         if (ch) Notify();
-        WaitForSingleObject(g_pokeEv, 2000);
+        poked = WaitForSingleObject(g_pokeEv, b.ac ? 500 : 2000) == WAIT_OBJECT_0;   // on the charger the charging flag comes late and can flip: look more often
     }
 }
 void SysStart() {

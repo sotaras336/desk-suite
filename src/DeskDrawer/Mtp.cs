@@ -58,8 +58,7 @@ internal static class Mtp
     internal static T Sta<T>(Func<T> f)
     {
         T r = default!; Exception? err = null;
-        var t = new Thread(() => { try { r = f(); } catch (Exception e) { err = e; } }) { IsBackground = true, Name = "DeskDrawer phone" };
-        t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join();
+        ShellOps.RunSta(() => { try { r = f(); } catch (Exception e) { err = e; } });
         if (err != null) throw err;
         return r;
     }
@@ -109,6 +108,15 @@ internal static class Mtp
 
     internal static List<string> Devices() => Sta(() => DeviceItems().Select(d => d.Name).ToList());
 
+    /// The name of the device behind a plug-in notification once its storage can be read (unlocked and allowed), else null.
+    internal static string? ReadyDevice(string interfacePath) => Sta(() =>
+    {
+        string id = interfacePath[..interfacePath.LastIndexOf('#')];   // without the interface kind at the end
+        foreach (var (name, item) in DeviceItems())
+            if (NameOf(item, DesktopAbsoluteParsing).Contains(id, StringComparison.OrdinalIgnoreCase)) return Children(item).Any() ? name : null;
+        return null;
+    });
+
     /// The shell item for a made-up path, found by walking down the names; null when something on the way is gone (a phone unplugged, a folder deleted).
     /// Must run on an STA thread (ShellOps does).
     internal static IShellItem? Resolve(string path)
@@ -123,6 +131,30 @@ internal static class Mtp
             cur = same == 1 ? next : null;   // two siblings that differ only by case (a phone's file system allows it): refuse rather than touch the wrong one
         }
         return cur;
+    }
+
+    /// Open for one whole job: the Recycle Bin and each phone folder are listed once, not once per item (a fresh walk for every item made big jobs crawl).
+    internal sealed class Opener
+    {
+        private Dictionary<string, IShellItem>? _bin;
+        private readonly Dictionary<string, Dictionary<string, IShellItem?>> _dirs = new(StringComparer.Ordinal);
+
+        public IShellItem? Open(string path, out int hr)
+        {
+            IShellItem? item = null;
+            if (Places.IsBinItem(path)) (_bin ??= Places.BinMap()).TryGetValue(path, out item);
+            else if (Is(path) && Parent(path) is { } dir)
+            {
+                if (!_dirs.TryGetValue(dir, out var names))
+                {
+                    _dirs[dir] = names = new(StringComparer.OrdinalIgnoreCase);
+                    if (Resolve(dir) is { } folder) foreach (var c in Children(folder)) { var n = NameOf(c, ParentRelativeEditing); names[n] = names.ContainsKey(n) ? null : c; }   // two that differ only by case: neither
+                }
+                names.TryGetValue(Leaf(path), out item);
+            }
+            else return Mtp.Open(path, out hr);
+            hr = item == null ? unchecked((int)0x80070002) : 0; return item;
+        }
     }
 
     /// What is in a phone folder. Throws a sentence the window can show.
@@ -147,17 +179,18 @@ internal static class Mtp
         return list;
     });
 
-    /// Free and total bytes of the device's first storage ("Internal storage"); (0, 0) when the phone does not say.
+    /// Free and total bytes of the device's storages together (internal, plus a card); (0, 0) when the phone does not say: locked, or not in File transfer.
     internal static (long Free, long Total) Space(string device) => Sta(() =>
     {
+        long free = 0, total = 0;
         try
         {
-            if (Resolve(Tag + device) is not { } root) return (0L, 0L);
-            foreach (var s in Children(root))
-                if (Props(s) is { } p && Number(p, ref Capacity, out long cap) && cap > 0) { Number(p, ref Free, out long fr); return (fr, cap); }
+            if (Resolve(Tag + device) is { } root)
+                foreach (var s in Children(root))
+                    if (Props(s) is { } p && Number(p, ref Capacity, out long cap) && cap > 0 && Number(p, ref Free, out long fr)) { free += fr; total += cap; }
         }
         catch { }
-        return (0L, 0L);
+        return (free, total);
     });
 
     /// The parent of a phone path, or null at the device itself (whose parent is This PC).

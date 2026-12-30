@@ -11,8 +11,14 @@ public sealed class Settings
     public double Width { get; set; } = 1320;
     public double Height { get; set; } = 760;
     public bool Maximized { get; set; }
-    public string Theme { get; set; } = "black";
+    public string Theme { get; set; } = DeskDrawer.Theme.Default;
     public bool ShowHidden { get; set; }
+    public bool CatchExplorer { get; set; } = true;   // also take over folders from apps that start File Explorer themselves (ExplorerCatch.cs)
+    public bool OpenPhone { get; set; }   // a plugged-in phone opens here by itself (off by default, needs KeepReady)
+    public bool CloudMarks { get; set; } = true;   // View > OneDrive marks: the state badge on files in OneDrive
+    public bool TickBoxes { get; set; }   // View > Tick boxes: a box on each item to pick several by tapping (off by default)
+    public List<double>? ColumnWidths { get; set; }   // the details view's Name, Date modified, Type, Size, as you left them
+    internal bool WidthsChanged;   // resized here since the last save; otherwise the file's (another window's) widths are kept
     public bool KeepReady { get; set; } = true;   // closing hides the window and the process stays, started at sign-in: folders open in ~0.5 s instead of ~2.5 s
     public double ScrollSpeed { get; set; } = 1;   // Settings > Speed > Scrolling: times the wheel or touchpad movement
     public bool Gpu { get; set; }   // graphics-card rendering: smoother on huge screens, but the driver adds ~85 MB; off = software rendering
@@ -40,9 +46,15 @@ public sealed class Settings
     /// Self-tests that drive a real window set this, so they never overwrite your own tabs and folder views.
     internal static bool NoSave;
 
-    private static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskDrawer", "settings.json");
+    private static string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskDrawer", "settings.json");
 
     private static Settings? _loaded;
+
+    /// The self-test's own file, so it neither reads nor writes yours.
+    internal static void UseOwnFile(string file) { FilePath = file; _loaded = null; }
+    internal static string Folder => Path.GetDirectoryName(FilePath)!;
+
+    internal static Action StartWatcher = () => System.Diagnostics.Process.Start(Environment.ProcessPath!, "--background");   // the self-test stands in
 
     /// "Key=value" from the Desk settings window while DeskDrawer isn't running: written to the file, plus what each switch does outside it.
     public static void ApplyOffline(IEnumerable<string> kvs)
@@ -55,13 +67,19 @@ public sealed class Settings
             {
                 case "Default": try { DefaultApp.Set(on, Environment.ProcessPath!); } catch { } break;
                 case "TakeOverDialogs": s.TakeOverDialogs = on; break;
+                case "CatchExplorer": s.CatchExplorer = on; break;
                 case "ShowHidden": s.ShowHidden = on; break;
-                case "KeepReady": s.KeepReady = on; Setup.StartAtSignIn(on); break;
+                case "KeepReady": s.KeepReady = on; Setup.StartAtSignIn(on); if (!on) try { PhoneAutoPlay.Set(false); } catch { } break;   // nobody watches any more: Windows gets its choice back
                 case "ScrollSpeed": if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sp)) s.ScrollSpeed = sp; break;
                 case "Gpu": s.Gpu = on; break;
+                case "TickBoxes": s.TickBoxes = on; break;
+                case "CloudMarks": s.CloudMarks = on; break;
+                case "OpenPhone": s.OpenPhone = on; if (!on) try { PhoneAutoPlay.Set(false); } catch { } break;
             }
         }
         s.Save();
+        // switched on while nothing runs: the kept-ready copy is what watches, so it is started now rather than at the next sign-in
+        if (s.OpenPhone && s.KeepReady && kvs.Any(k => k is "OpenPhone=1" or "KeepReady=1")) try { StartWatcher(); } catch { }
     }
 
     /// Read once per process: App and the window share it.
@@ -120,8 +138,16 @@ public sealed class Settings
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             if (_keepAside == file) { try { File.Copy(file, file + ".unreadable", true); } catch { } _keepAside = null; }
-            if (TryRead(file, out _, out _)) try { File.Copy(file, file + ".bak", true); } catch { }   // only a good file becomes the spare copy
-            var tmp = file + ".tmp"; File.WriteAllText(tmp, JsonSerializer.Serialize(this, SettingsJson.Default.Settings)); File.Move(tmp, file, true);
+            List<double>? kept = null;
+            if (TryRead(file, out var disk, out _))
+            {
+                if (!WidthsChanged && disk!.ColumnWidths?.All(double.IsFinite) == true) kept = disk.ColumnWidths;
+                try { File.Copy(file, file + ".bak", true); } catch { }   // only a good file becomes the spare copy
+            }
+            var mine = ColumnWidths; ColumnWidths = kept ?? mine;   // written, not taken over: the columns on screen here stay as they are
+            var tmp = file + ".tmp";
+            try { File.WriteAllText(tmp, JsonSerializer.Serialize(this, SettingsJson.Default.Settings)); } finally { ColumnWidths = mine; }
+            File.Move(tmp, file, true); WidthsChanged = false;
         }
         catch { }
     }

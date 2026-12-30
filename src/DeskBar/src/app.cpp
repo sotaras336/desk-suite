@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "bar.h"
 #include "quick.h"
 #include "search.h"
@@ -21,7 +21,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* e) {
     if (!g_dev) Explorer::Restore(false);  // no Explorer restart from a crash: the supervisor starts us again at once; never leave the user without a taskbar if we can't continue (the supervisor will start us again)
     Sleep(300); return EXCEPTION_EXECUTE_HANDLER;
 }
-void AppQuit(bool restart) { g_exitCode = restart ? 3 : 0; g_restoreOnExit = !restart; PostQuitMessage(0); }
+void AppQuit(bool restart) { g_exitCode = restart ? kExitRestart : kExitQuit; g_restoreOnExit = !restart; PostQuitMessage(0); }
 
 // "Ready" = the real bar has drawn 3 frames AND its pinned-app icons are decoded (max 8 s): the supervisor's stand-in bar then goes away.
 static void CheckReady() {
@@ -93,7 +93,7 @@ static void RestoreMinAnimate() {
 int RunTaskbar(bool real) {
     g_dev = !real; g_start = Now();
     HANDLE mtx = CreateMutexW(nullptr, FALSE, real ? N_INSTANCE : N_INSTANCE L".Dev");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0; (void)mtx;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) return kExitQuit; (void)mtx;   // another one has the bar: not something to restart
     SetUnhandledExceptionFilter(CrashFilter);
     OleInitialize(nullptr);
     LogInit(true); Boot(L"ui main"); UiInit(); UiGfxInit(); LoadSettings(); IconInit();
@@ -106,23 +106,20 @@ int RunTaskbar(bool real) {
     UiTimer(250, AppTick);
     // everything below is deferred: the bar is what you are waiting for
     UiOnce(100, [real] {
-#define BSTEP(x) x
-        BSTEP(SysStart()); BSTEP(MirrorStart());
-        if (real) { if (!g_sup) BSTEP(HooksEnsure(GetCurrentProcessId())); BSTEP(HooksListen()); BSTEP(ClipStart()); BSTEP(NotifStart()); BSTEP(StartSlowChecks()); BSTEP(WinMoveStart()); BSTEP(RestoreMinAnimate()); BSTEP(DeskModeHotkeysStart()); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; BSTEP(GesturesStart()); }
-        BSTEP(PrewarmPanels());
-        BSTEP(CatalogLoad()); UiOnce(CatalogApps().empty() ? 500 : 4000, [] { CatalogRefresh([] { InvalidateAllWnds(); }); }); UiOnce(10000, ProgramsLoadAsync); BSTEP(CatalogWatch([] { InvalidateAllWnds(); })); BSTEP(FileIndexStart());
+        SysStart(); MirrorStart();
+        if (real) { if (!g_sup) HooksEnsure(GetCurrentProcessId()); HooksListen(); ClipStart(); NotifStart(); StartSlowChecks(); StartupWatchStart(); WinMoveStart(); SnapLayoutsApply(); RestoreMinAnimate(); DeskModeHotkeysStart(); PowerWatchStart(); LayoutRecover(); TimersStart(); UiOnce(1500, [] { SettingsReopenCheck(); }); UiOnce(20000, [] { CrashOfferLater(0); }); g_onOpenSettings = SettingsOpenFromApp; GesturesStart(); }
+        PrewarmPanels();
+        CatalogLoad(); UiOnce(CatalogApps().empty() ? 500 : 4000, [] { CatalogRefresh([] { InvalidateAllWnds(); }); }); UiOnce(10000, ProgramsLoadAsync); CatalogWatch([] { InvalidateAllWnds(); }); FileIndexStart();
         if (!S.pinsImported) {   // first run: start with the pins Windows' taskbar had; a DeskBar that already has pins keeps its own
             if (!S.taskbarPins.empty()) { S.pinsImported = true; SaveSettingsSoon(); }
             else std::thread([] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); auto v = WindowsTaskbarPins(); CoUninitialize(); UiPost([v] { if (S.taskbarPins.empty()) S.taskbarPins = v; S.pinsImported = true; SaveSettingsSoon(); BarsSync(); }); }).detach();
         }
-        if (real || GetEnvironmentVariableW(L"DESK_UPDATE_BASE", nullptr, 0)) BSTEP(UpdateStart());   // a dev copy never asks GitHub (unless a test points it at a local server)
+        if (real || GetEnvironmentVariableW(L"DESK_UPDATE_BASE", nullptr, 0)) UpdateStart();   // a dev copy never asks GitHub (unless a test points it at a local server)
         if (real) std::thread([] { Sleep(60000); EnsureSignInTask(); EdgeSwipeOnUpdate(); }).detach();   // sign-in is crowded: look after the first minute
         Boot(L"services started");
-#undef BSTEP
     });
     if (g_clickX >= 0) UiOnce(1000, [] { if (AllBars().empty()) return; HWND h = AllBars()[0]->hwnd; LPARAM lp = MAKELPARAM(g_clickX, g_clickY); SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp); Sleep(80); SendMessageW(h, WM_LBUTTONUP, 0, lp); });   // debug: --click x,y (device px) on the first bar
     if (!g_perf.empty()) UiOnce(12000, [] { StartPerf(g_perf); });   // dev: after the app list and programs are in
-    PreviewProbeStart();
     if (g_stall) UiOnce(2000, [] { StallForTest(9); });
     if (g_openPreview) UiOnce(1200, [] { for (auto* b : AllBars()) for (auto* t : b->btns) if (t->e.wins.size()) { PreviewOpen(t->Req(false), L"startup --open-preview"); return; } });
     if (g_openPanel != Panel::None) UiOnce(1200, [] {
@@ -142,7 +139,7 @@ int RunTaskbar(bool real) {
         PostQuitMessage(0);
     });
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-    Log(L"loop done"); TrayStop(); BarsStop(); Log(L"bars stopped"); if (real && g_restoreOnExit) Explorer::Restore();
+    Log(L"loop done"); if (real) { StayAwakeStop(); LayoutGoBack(); } TrayStop(); BarsStop(); Log(L"bars stopped"); if (real && g_restoreOnExit) { SnapLayoutsRemove(); Explorer::Restore(); }
     Sleep(150); TerminateProcess(GetCurrentProcess(), g_exitCode);   // skip static destructors (DirectWrite/D2D objects outlive the CRT teardown order)
     return g_exitCode;
 }
@@ -158,9 +155,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     { ws c = val(L"--click"); if (c.find(L',') != ws::npos) { g_clickX = _wtoi(c.c_str()); g_clickY = _wtoi(c.c_str() + c.find(L',') + 1); } }
     g_perf = val(L"--perf");
     g_wifiPreview = val(L"--wifipreview"); g_page = val(L"--page"); g_withTray = has(L"--tray"); g_sup = has(L"--sup");
-    if (has(L"--restore")) { LogInit(false); LoadSettings(); Explorer::Restore(); Sleep(400); return 0; }
+    if (has(L"--restore")) { LogInit(false); LoadSettings(); StayAwakeStop(); SnapLayoutsRemove(); Explorer::Restore(); Sleep(400); return 0; }
     if (has(L"--supervise")) return RunSupervisor();
     if (has(L"--pastedesktop")) return RunDesktopPaste();
+    if (has(L"--layoutguard")) { LogInit(false); return RunLayoutGuard(); }   // deskscreens.cpp
     if (has(L"--hooks")) return RunHooks((DWORD)_wtoi(val(L"--hooks").c_str()));
     if (!val(L"--stackof").empty() && argc > 3) { LogInit(false); return RunStackOf((DWORD)_wtoi(val(L"--stackof").c_str()), argv[argc - 1]); }
     if (has(L"--btsearch")) { LogInit(false); UiInit(); BtFindNew([](std::vector<BtDev> v, bool done) { if (!done) return; for (auto& d : v) Log(L"bt search found: %s", d.name.c_str()); PostQuitMessage(0); }); MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m); Sleep(500); return 0; }   // dev: what Scan finds (in the log)
@@ -176,7 +174,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     if (!val(L"--indexmem").empty()) { LogInit(false); FileIndexMemReport(val(L"--indexmem")); return 0; }   // loads the saved file index and writes entries + memory to the file
     if (!val(L"--selftest").empty()) {   // never touch the real settings: the test saves and reloads them
         wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t); ws d = ws(t) + L"db3-selftest"; CreateDirectoryW(d.c_str(), nullptr); SetEnvironmentVariableW(L"DB3_DATA", d.c_str()); SetEnvironmentVariableW(L"DESK_DIR", (d + L"\\desk").c_str());   // the suite's colour files too
-        LogInit(false); return RunSelfTest(val(L"--selftest"));
+        g_quiet = true; LogInit(false); return RunSelfTest(val(L"--selftest"));
     }
     if (!val(L"--signintest").empty()) { LogInit(false); return SignInTest(val(L"--signintest")); }
     if (!val(L"--edgeswipe").empty()) { ws v = val(L"--edgeswipe"); LogInit(false); return v == L"off" || v == L"on" ? EdgeSwipeSet(v == L"off") : 2; }   // run elevated by the installer / uninstaller

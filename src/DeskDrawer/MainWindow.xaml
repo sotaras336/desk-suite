@@ -24,10 +24,27 @@
             <Style.Triggers><DataTrigger Binding="{Binding IsRenaming}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
         </Style>
 
+        <!-- "What's filling my disk": the row's share of the folder (MainWindow.Usage.cs) -->
+        <DataTemplate x:Key="ShareTpl">
+            <StackPanel Orientation="Horizontal" Margin="6,0,0,0">
+                <Viewbox Width="{DynamicResource ShareBarW}" Height="8" Stretch="Fill" VerticalAlignment="Center">
+                    <Grid Width="150" Height="8">
+                        <Border CornerRadius="4" Background="{DynamicResource CardLine}"/>
+                        <Border CornerRadius="4" Background="{DynamicResource Accent}" HorizontalAlignment="Left" Width="{Binding BarWidth}"/>
+                    </Grid>
+                </Viewbox>
+                <TextBlock Text="{Binding ShareText}" Foreground="{DynamicResource FgDim}" Margin="10,0,0,0" MinWidth="34"/>
+            </StackPanel>
+        </DataTemplate>
+
         <DataTemplate x:Key="ListTpl">
             <StackPanel Orientation="Horizontal" Width="250" Style="{StaticResource Dim}">
-                <Image Source="{Binding Icon}" Width="16" Height="16" Margin="2,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <Grid Width="216">
+                <Grid Width="{DynamicResource TickW}"><ToggleButton Style="{StaticResource Tick}" Height="32" Margin="0,-6" VerticalAlignment="Center"/></Grid>
+                <Grid Width="16" Height="16" Margin="2,0,8,0">
+                    <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <local:CloudBadge Mark="{Binding Cloud}" Width="10" Height="10" Margin="-3,0,0,-2"/>
+                </Grid>
+                <Grid Width="{DynamicResource ListNameW}">
                     <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Style="{StaticResource ShowUnlessRenaming}"/>
                     <TextBox Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource EditWhileRenaming}"
                              IsVisibleChanged="RenameBox_Visible" KeyDown="RenameBox_KeyDown" LostKeyboardFocus="RenameBox_Lost"/>
@@ -39,6 +56,8 @@
             <Grid Width="290" Height="60" Style="{StaticResource Dim}">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="56"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Image Source="{Binding Big}" Width="48" Height="48" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <local:CloudBadge Mark="{Binding Cloud}" Width="16" Height="16" Margin="1,0,0,7"/>
+                <ToggleButton Style="{StaticResource Tick}"/>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,4,0">
                     <Grid>
                         <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource ShowUnlessRenaming}"/>
@@ -52,18 +71,27 @@
         </DataTemplate>
 
         <DataTemplate x:Key="IconTpl">
+            <Grid>
             <StackPanel Width="{DynamicResource IconCellW}" Margin="0,4,0,2" Style="{StaticResource Dim}">
-                <Image Source="{Binding Big}" Width="{DynamicResource IconPx}" Height="{DynamicResource IconPx}" Stretch="Uniform" HorizontalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <Grid Width="{DynamicResource IconPx}" Height="{DynamicResource IconPx}" HorizontalAlignment="Center">
+                    <Image Source="{Binding Big}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <local:CloudBadge Mark="{Binding Cloud}" Width="{DynamicResource BadgePx}" Height="{DynamicResource BadgePx}"/>
+                </Grid>
                 <Grid Margin="0,6,0,0">
                     <TextBlock Text="{Binding Name}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" TextAlignment="Center" MaxHeight="38" Style="{StaticResource ShowUnlessRenaming}"/>
                     <TextBox Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource EditWhileRenaming}"
                              IsVisibleChanged="RenameBox_Visible" KeyDown="RenameBox_KeyDown" LostKeyboardFocus="RenameBox_Lost"/>
                 </Grid>
             </StackPanel>
+            <ToggleButton Style="{StaticResource Tick}"/>
+            </Grid>
         </DataTemplate>
 
         <ItemsPanelTemplate x:Key="WrapH"><local:VirtualWrapPanel ItemWidth="{DynamicResource CellW}" ItemHeight="{DynamicResource CellH}"/></ItemsPanelTemplate>
         <ItemsPanelTemplate x:Key="WrapV"><local:VirtualWrapPanel Vertical="True" ItemWidth="{DynamicResource CellW}" ItemHeight="{DynamicResource CellH}"/></ItemsPanelTemplate>
+        <sys:Double x:Key="TickW" xmlns:sys="clr-namespace:System;assembly=mscorlib">0</sys:Double>
+        <sys:Double x:Key="ListNameW" xmlns:sys="clr-namespace:System;assembly=mscorlib">216</sys:Double>
+        <sys:Double x:Key="BadgePx" xmlns:sys="clr-namespace:System;assembly=mscorlib">19</sys:Double>
         <sys:Double x:Key="IconPx" xmlns:sys="clr-namespace:System;assembly=mscorlib">96</sys:Double>
         <sys:Double x:Key="IconCellW" xmlns:sys="clr-namespace:System;assembly=mscorlib">124</sys:Double>
         <sys:Double x:Key="CellW" xmlns:sys="clr-namespace:System;assembly=mscorlib">128</sys:Double>
@@ -166,7 +194,12 @@
 
         <!-- Command bar (New, Cut, Copy, Paste, Rename, Share, Delete | Sort, View, Filter, more), filled in code -->
         <Border Grid.Row="2" Background="{DynamicResource BarBg}" BorderBrush="{DynamicResource BarLine}" BorderThickness="0,0,0,1">
-            <StackPanel x:Name="CmdBar" Orientation="Horizontal" Margin="10,0" VerticalAlignment="Center"/>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel x:Name="CmdBar" Orientation="Horizontal" Margin="10,0" VerticalAlignment="Center"/>
+                <!-- the search filters, filled in code (MainWindow.Filters.cs) -->
+                <StackPanel x:Name="FilterBar" Grid.Column="1" Orientation="Horizontal" Margin="4,0,10,0" Visibility="Collapsed"/>
+            </Grid>
         </Border>
 
         <!-- Folder tree | file list -->
@@ -185,7 +218,7 @@
             <Border Background="{DynamicResource PaneBg}">
                 <TreeView x:Name="Tree" Background="Transparent" BorderThickness="0" Padding="6,8" SelectedItemChanged="Tree_Selected" AllowDrop="True"
                           DragOver="Tree_DragOver" Drop="Tree_Drop" PreviewMouseDown="Tree_MouseDown" MouseRightButtonUp="Tree_RightUp"
-                          PreviewMouseLeftButtonDown="Tree_LeftDown" PreviewMouseLeftButtonUp="Tree_LeftUp" PreviewMouseMove="Tree_Move"
+                          PreviewMouseLeftButtonDown="Tree_LeftDown" PreviewMouseLeftButtonUp="Tree_LeftUp" PreviewMouseMove="Tree_Move" MouseLeave="Tree_Leave"
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
             </Border>
             <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="Transparent" ShowsPreview="False"/>
@@ -199,13 +232,13 @@
             </Grid.ColumnDefinitions>
             <GridSplitter x:Name="PaneSplit" Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="{DynamicResource CardLine}" ShowsPreview="False" Visibility="Collapsed" Focusable="False"/>
             <Grid x:Name="MainPane" Grid.Column="0" Background="Transparent" MouseRightButtonUp="Background_RightClick">
-                <ListView x:Name="List" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Fg}" SelectionMode="Extended" AllowDrop="True"
+                <local:RowList x:Name="List" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Fg}" SelectionMode="Extended" AllowDrop="True"
                           SelectionChanged="List_SelectionChanged" MouseDoubleClick="List_DoubleClick" KeyDown="List_KeyDown"
                           PreviewMouseLeftButtonDown="List_PreviewDown" PreviewMouseMove="List_PreviewMove" PreviewMouseDown="List_MiddleDown"
                           PreviewMouseRightButtonDown="List_RightDown" PreviewMouseRightButtonUp="List_RightUp"
                           DragOver="List_DragOver" Drop="List_Drop"
                           ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.IsVirtualizingWhenGrouping="True" VirtualizingPanel.ScrollUnit="Pixel" LostMouseCapture="List_LostCapture" IsTextSearchEnabled="True" TextSearch.TextPath="Name">
-                    <ListView.GroupStyle>
+                    <local:RowList.GroupStyle>
                         <GroupStyle>
                             <GroupStyle.HeaderTemplate>
                                 <DataTemplate>
@@ -218,15 +251,19 @@
                                 </DataTemplate>
                             </GroupStyle.HeaderTemplate>
                         </GroupStyle>
-                    </ListView.GroupStyle>
-                    <ListView.View>
-                        <GridView AllowsColumnReorder="False">
+                    </local:RowList.GroupStyle>
+                    <local:RowList.View>
+                        <local:RowGrid AllowsColumnReorder="False">
                             <GridViewColumn Header="Name" Width="270">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal">
                                             <StackPanel.Style><Style TargetType="StackPanel"><Style.Triggers><DataTrigger Binding="{Binding IsHidden}" Value="True"><Setter Property="Opacity" Value="0.55"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
-                                            <Image Source="{Binding Icon}" Width="16" Height="16" Margin="6,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Grid Width="{DynamicResource TickW}"><ToggleButton Style="{StaticResource Tick}" Height="32" Margin="0,-6" VerticalAlignment="Center"/></Grid>
+                                            <Grid Width="16" Height="16" Margin="6,0,10,0">
+                                                <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                <local:CloudBadge Mark="{Binding Cloud}" Width="10" Height="10" Margin="-4,0,0,-2"/>
+                                            </Grid>
                                             <Grid>
                                                 <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
                                                     <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Visible"/>
@@ -253,9 +290,9 @@
                             <GridViewColumn Header="Size" Width="90">
                                 <GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding SizeText}" Foreground="{DynamicResource FgDim}" Margin="6,0,0,0"/></DataTemplate></GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                        </GridView>
-                    </ListView.View>
-                </ListView>
+                        </local:RowGrid>
+                    </local:RowList.View>
+                </local:RowList>
                 <ScrollViewer x:Name="HomePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel x:Name="HomeContent" Margin="30,22,22,26"/>
                 </ScrollViewer>
@@ -317,7 +354,10 @@
                                         <GridViewColumn.CellTemplate>
                                             <DataTemplate>
                                                 <StackPanel Orientation="Horizontal" Style="{StaticResource Dim}">
-                                                    <Image Source="{Binding Icon}" Width="16" Height="16" Margin="6,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                    <Grid Width="16" Height="16" Margin="6,0,10,0">
+                                                        <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        <local:CloudBadge Mark="{Binding Cloud}" Width="10" Height="10" Margin="-4,0,0,-2"/>
+                                                    </Grid>
                                                     <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                 </StackPanel>
                                             </DataTemplate>
@@ -342,14 +382,31 @@
         <!-- Picker mode only (MainWindow.Pick.cs): file name, the dialog's file types, Open / Save -->
         <Border x:Name="PickBar" Grid.Row="4" Visibility="Collapsed" Background="{DynamicResource BarBg}" BorderBrush="{DynamicResource BarLine}" BorderThickness="0,1,0,0" Padding="16,10,16,14">
             <Grid>
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.Resources>
+                    <ControlTemplate x:Key="PickToggle" TargetType="ToggleButton">
+                        <Border x:Name="Bd" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent" Background="Transparent" Padding="6,4" TextElement.Foreground="{DynamicResource Fg}"><ContentPresenter/></Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHover}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.38"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Grid.Resources>
+                <!-- the controls the app added to its own dialog (MainWindow.PickExtra.cs) -->
+                <WrapPanel x:Name="PickExtra" Grid.Row="1" Visibility="Collapsed" Margin="2,0,2,4"/>
+                <!-- the app's question on Save, over the name row -->
+                <DockPanel x:Name="PickAskRow" Grid.Row="2" Visibility="Collapsed">
+                    <StackPanel x:Name="PickAskButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="PickAskText" Foreground="{DynamicResource Fg}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="120" VerticalAlignment="Center" Margin="2,0,8,0"/>
+                </DockPanel>
                 <!-- where the answer goes, and the folder's item count / messages (the status bar is hidden in picker mode) -->
                 <DockPanel Margin="2,0,2,10">
                     <TextBlock x:Name="PickCount" DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource FgDim}" Margin="16,0,0,0"/>
                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8B7;" FontSize="13" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,1,8,0"/>
                     <TextBlock x:Name="PickWhere" FontSize="12" Foreground="{DynamicResource FgDim}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                 </DockPanel>
-                <Grid Grid.Row="1">
+                <Grid x:Name="PickNameRow" Grid.Row="2">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="PickLabel" Text="File name" Foreground="{DynamicResource FgDim}" VerticalAlignment="Center" Margin="2,0,12,0"/>
                     <TextBox x:Name="PickName" Grid.Column="1" Style="{StaticResource Field}" VerticalAlignment="Center" KeyDown="PickName_KeyDown"/>

@@ -10,6 +10,8 @@ public abstract class Op
 {
     public bool Admin { get; init; }
     public abstract bool IsApplied { get; }
+    /// What Apply is about to replace, read without changing anything: the undo log writes it down first.
+    public abstract JsonNode Read();
     public abstract JsonNode Apply();
     public abstract void Restore(JsonNode before);
     public abstract string Describe();
@@ -36,16 +38,23 @@ public sealed class RegOp : Op
     public RegistryValueKind Kind { get; }
 
     public RegOp(RegistryHive hive, string key, string name, object value, RegistryValueKind kind = RegistryValueKind.DWord)
-    { Hive = hive; Key = key; Name = name; Value = value; Kind = kind; Admin = hive == RegistryHive.LocalMachine; }
+    { Hive = hive; Key = key; Name = name; Value = value; Kind = kind; Admin = hive == RegistryHive.LocalMachine || IsPolicy(key); }
+
+    /// Policy keys are read-only without administrator rights, in the user's own part of the registry too.
+    static bool IsPolicy(string key) => key.StartsWith(@"Software\Policies\", StringComparison.OrdinalIgnoreCase) || key.StartsWith(@"Software\Microsoft\Windows\CurrentVersion\Policies\", StringComparison.OrdinalIgnoreCase);
 
     public object? Current { get { using var k = Base(Hive).OpenSubKey(Key); return k?.GetValue(Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames); } }
 
-    public override bool IsApplied => Current is { } c && (c is byte[] a && Value is byte[] b ? a.AsSpan().SequenceEqual(b) : Convert.ToString(c) == Convert.ToString(Value));
+    /// Windows' own setting can have the thing off already while this value is missing. A value that is there wins.
+    public Func<bool>? OffAnyway { get; init; }
+    public override bool IsApplied => Current is { } c ? (c is byte[] a && Value is byte[] b ? a.AsSpan().SequenceEqual(b) : Convert.ToString(c) == Convert.ToString(Value)) : OffAnyway?.Invoke() == true;
+
+    public override JsonNode Read() { using var k = Base(Hive).OpenSubKey(Key); return k == null ? new JsonObject { ["exists"] = false } : Snapshot(k, Name); }
 
     public override JsonNode Apply()
     {
+        var before = Read();
         using var k = Base(Hive).CreateSubKey(Key, true);
-        var before = Snapshot(k, Name);
         k.SetValue(Name, Value, Kind);
         return before;
     }
@@ -99,12 +108,14 @@ public sealed class ServiceOp : Op
 
     public override bool IsApplied => Start == 4;
 
+    public override JsonNode Read() => new JsonObject { ["start"] = Start, ["delayed"] = Delayed };
+
     public override JsonNode Apply()
     {
-        int before = Start, delayed = Delayed;
+        var before = Read();
         if (Run("sc.exe", $"config \"{Name}\" start= disabled", 15000) != 0) throw new InvalidOperationException($"Windows refused to change the service {Name}.");
         Run("sc.exe", $"stop \"{Name}\"", 20000);
-        return new JsonObject { ["start"] = before, ["delayed"] = delayed };
+        return before;
     }
 
     /// Undo used to ignore what sc.exe answered: without administrator rights, or when Windows refused, nothing changed but the change was still marked as undone,
@@ -126,6 +137,49 @@ public sealed class ServiceOp : Op
     public override string Describe() => $"service {Name} -> disabled";
 }
 
+/// A scheduled task, disabled the way Task Scheduler's own Disable does it: the task itself stays.
+public sealed class TaskOp : Op
+{
+    public string TaskPath { get; }
+    private bool? _enabled;   // what the scan saw, so drawing the list doesn't ask the scheduler again and again
+
+    public TaskOp(string path, bool? enabled = null) { TaskPath = path; _enabled = enabled; Admin = true; }
+
+    public static dynamic Scheduler()
+    {
+        dynamic s = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;
+        s.Connect(); return s;
+    }
+
+    /// null when there is no such task. Any other trouble (no rights) is thrown, so it isn't mistaken for "gone".
+    private dynamic? Find()
+    {
+        try { return Scheduler().GetFolder("\\").GetTask(TaskPath); }
+        catch (System.IO.FileNotFoundException) { return null; }
+        catch (System.IO.DirectoryNotFoundException) { return null; }
+    }
+
+    private bool? Enabled { get { try { dynamic? t = Find(); return t == null ? null : (bool)t.Enabled; } catch { return null; } } }
+    public override bool IsApplied => (_enabled ??= Enabled) == false;
+    public override JsonNode Read() => new JsonObject { ["enabled"] = Enabled ?? throw new InvalidOperationException($"the task {TaskPath} can't be read") };
+
+    public override JsonNode Apply()
+    {
+        var before = Read();
+        dynamic t = Find()!; _enabled = null; t.Enabled = false;
+        return before;
+    }
+
+    public override void Restore(JsonNode before)
+    {
+        dynamic? t = Find(); _enabled = null;
+        if (t != null) t.Enabled = (bool)before["enabled"]!;
+        else if (!Elevation.IsAdmin) throw new InvalidOperationException($"task {TaskPath} needs administrator rights to put back");   // without them a task can look gone
+    }   // gone, as administrator: removed with its app, nothing left to put back
+
+    public override string Describe() => $"task {TaskPath} -> disabled";
+}
+
 /// A program that starts with Windows, switched off the way Task Manager's Startup tab does it (the StartupApproved flag): the entry itself stays,
 /// so Task Manager shows it as Disabled and can turn it back on too.
 public sealed class StartupOp : Op
@@ -138,10 +192,12 @@ public sealed class StartupOp : Op
 
     public override bool IsApplied { get { using var k = Base(Hive).OpenSubKey(ApprovedKey); return k?.GetValue(Name) is byte[] { Length: > 0 } b && (b[0] & 1) == 1; } }   // odd first byte = disabled
 
+    public override JsonNode Read() { using var k = Base(Hive).OpenSubKey(ApprovedKey); return k == null ? new JsonObject { ["exists"] = false } : RegOp.Snapshot(k, Name); }
+
     public override JsonNode Apply()
     {
+        var before = Read();
         using var k = Base(Hive).CreateSubKey(ApprovedKey, true);
-        var before = RegOp.Snapshot(k, Name);
         var v = new byte[12]; v[0] = 3; BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(v, 4);   // 03 00 00 00 + when it was disabled
         k.SetValue(Name, v, RegistryValueKind.Binary);
         return before;
@@ -151,40 +207,69 @@ public sealed class StartupOp : Op
     public override string Describe() => $"startup '{Name}' -> disabled";
 }
 
-/// A Store app that starts with Windows (Teams, Phone Link...): its startup task's State value, 2 = on, 1 = off by the user.
+/// A Store app that starts with Windows (Teams, Phone Link...): its startup task's State value. 0 never switched on, 1 off by the user, 2 on,
+/// 3 off by policy, 4 on by policy (which nothing here can change).
 public sealed class AppStartupOp : Op
 {
     public string Key { get; }
     public AppStartupOp(string key) { Key = key; }
-    public override bool IsApplied { get { using var k = Base(RegistryHive.CurrentUser).OpenSubKey(Key); return k?.GetValue("State") is int s && s == 1; } }
-    public override JsonNode Apply() { using var k = Base(RegistryHive.CurrentUser).CreateSubKey(Key, true); var b = RegOp.Snapshot(k, "State"); k.SetValue("State", 1, RegistryValueKind.DWord); return b; }
+    public int? State { get { using var k = Base(RegistryHive.CurrentUser).OpenSubKey(Key); return k?.GetValue("State") as int?; } }
+    public override bool IsApplied => State is 0 or 1 or 3;
+    public override JsonNode Read() { using var k = Base(RegistryHive.CurrentUser).OpenSubKey(Key); return k == null ? new JsonObject { ["exists"] = false } : RegOp.Snapshot(k, "State"); }
+    public override JsonNode Apply() { var b = Read(); using var k = Base(RegistryHive.CurrentUser).CreateSubKey(Key, true); k.SetValue("State", 1, RegistryValueKind.DWord); return b; }
     public override void Restore(JsonNode before) { using var k = Base(RegistryHive.CurrentUser).CreateSubKey(Key, true); RegOp.Put(k, "State", before); }
     public override string Describe() => $"app startup task {Key} -> off";
 }
 
-/// A preinstalled Store app removed for this user. Undo can't reinstall silently: it opens the app's Microsoft Store page.
+/// A preinstalled Store app removed for this user (its data goes with it). Undo registers it again if Windows still has its files; otherwise it has to
+/// come from the Microsoft Store, and the change stays in the undo log until the app is really back.
 public sealed class AppxOp : Op
 {
     public string Package { get; }   // the package Name, e.g. Clipchamp.Clipchamp
     public static HashSet<string> Installed = new(StringComparer.OrdinalIgnoreCase);   // filled by the scan
     public static Dictionary<string, string> Families = new(StringComparer.OrdinalIgnoreCase);
+    public static readonly HashSet<string> Retired = new(StringComparer.OrdinalIgnoreCase) { "Microsoft.549981C3F5F10", "Microsoft.SkypeApp", "Microsoft.MixedReality.Portal" };   // no longer in the Store
+
+    /// Runs one PowerShell line, returns its exit code. The self-test puts a pretend one here.
+    public static Func<string, int> PowerShell = script => Run("powershell.exe", $"-NoProfile -Command \"{script}\"");
+    /// Store pages of apps the last undo couldn't bring back by itself.
+    public static readonly List<string> StorePages = new();
 
     public AppxOp(string package) { Package = package; }
     public bool Present => Installed.Contains(Package);
     public override bool IsApplied => !Present;
 
+    public override JsonNode Read() => new JsonObject { ["family"] = Families.TryGetValue(Package, out var f) ? f : "" };
+
+    // names also come back from changes.json, which anyone using this account can edit, and DeskTune may be running as administrator
+    private static bool Safe(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z0-9._-]+$");
+    private bool Gone() => PowerShell($"if (Get-AppxPackage -Name '{Package}') {{ exit 1 }} else {{ exit 0 }}") == 0;
+
     public override JsonNode Apply()
     {
-        string family = Families.TryGetValue(Package, out var f) ? f : "";
-        if (Run("powershell.exe", $"-NoProfile -Command \"Get-AppxPackage -Name '{Package}' | Remove-AppxPackage\"") != 0) throw new InvalidOperationException($"Windows refused to remove {Package}.");
+        if (!Safe(Package)) throw new InvalidOperationException("not an app name");
+        var before = Read();
+        if (PowerShell($"Get-AppxPackage -Name '{Package}' | Remove-AppxPackage") != 0 && !Gone()) throw new InvalidOperationException($"Windows refused to remove {Package}.");
         Installed.Remove(Package);
-        return new JsonObject { ["family"] = family };
+        return before;
     }
 
     public override void Restore(JsonNode before)
     {
         string family = (string?)before["family"] ?? "";
-        Process.Start(new ProcessStartInfo(family.Length > 0 ? "ms-windows-store://pdp/?PFN=" + family : "ms-windows-store://search/?query=" + Uri.EscapeDataString(Package)) { UseShellExecute = true });
+        if (!Safe(Package)) throw new InvalidOperationException("not an app name");
+        string register = Safe(family) ? $"if (-not (Get-AppxPackage -Name '{Package}')) {{ Add-AppxPackage -RegisterByFamilyName -MainPackage '{family}' }}; " : "";
+        if (PowerShell($"$ErrorActionPreference='SilentlyContinue'; {register}if (Get-AppxPackage -Name '{Package}') {{ exit 0 }} else {{ exit 1 }}") == 0) { Installed.Add(Package); return; }
+        if (Retired.Contains(Package)) throw new InvalidOperationException("Microsoft has retired this app, so it can't be reinstalled");
+        StorePages.Add(family.Length > 0 ? "ms-windows-store://pdp/?PFN=" + family : "ms-windows-store://search/?query=" + Uri.EscapeDataString(Package));
+        throw new InvalidOperationException("not back yet: install it from the Microsoft Store");
+    }
+
+    /// One app to fetch: show its Store page. Several: none, rather than page after page (the message names them).
+    public static void OpenStorePage()
+    {
+        if (StorePages.Count == 1) try { Process.Start(new ProcessStartInfo(StorePages[0]) { UseShellExecute = true }); } catch { }
+        StorePages.Clear();
     }
 
     public override string Describe() => $"remove app {Package}";

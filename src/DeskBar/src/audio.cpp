@@ -29,6 +29,7 @@ static const CLSID CLSID_PolicyConfigX = {0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0
 namespace {
 std::mutex g_mu; VolState g_vol; std::deque<std::function<void()>> g_q; std::condition_variable g_cv; std::mutex g_qmu;
 ComPtr<IMMDeviceEnumerator> g_en; ComPtr<IAudioEndpointVolume> g_ev; ws g_defId; std::function<void()> g_onDefault;
+MicState g_mic; ComPtr<IAudioEndpointVolume> g_micEv; ws g_micId;
 
 ws IdOf(IMMDevice* d) { LPWSTR p = nullptr; ws r; if (SUCCEEDED(d->GetId(&p)) && p) r = p; CoTaskMemFree(p); return r; }
 ws NameOf(IMMDevice* d) {
@@ -52,12 +53,31 @@ struct Notes : IMMNotificationClient, IAudioEndpointVolumeCallback {
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { Wake(true); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { Wake(true); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { Wake(true); return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow f, ERole, LPCWSTR) override { if (f == eRender) Wake(true); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { Wake(true); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override { Wake(false); return S_OK; }
 } g_notes;
 
+ComPtr<IMMDevice> DefaultMic(ERole role) { ComPtr<IMMDevice> d; if (g_en) g_en->GetDefaultAudioEndpoint(eCapture, role, &d); return d; }
+// The main microphone and whether it is muted (changed here, in Windows' settings, by a headset's own button or by unplugging).
+// Only its volume control is opened, never a stream, so Windows shows no "microphone in use" mark.
+void PollMic() {
+    MicState s; auto dev = DefaultMic(eConsole); ws id = dev ? IdOf(dev.Get()) : ws();
+    if (id != g_micId || (dev && !g_micEv)) {
+        if (g_micEv) g_micEv->UnregisterControlChangeNotify(&g_notes); g_micEv.Reset(); g_micId = id;
+        if (dev) { g_micEv = EvOf(dev.Get()); if (g_micEv) g_micEv->RegisterControlChangeNotify(&g_notes); }
+    }
+    BOOL m = FALSE; bool got = g_micEv && SUCCEEDED(g_micEv->GetMute(&m));
+    if (!got && g_micEv && dev) {   // Windows' sound system restarted: as for the output below, the old object stays dead, so make a new one
+        g_micEv->UnregisterControlChangeNotify(&g_notes); g_micEv = EvOf(dev.Get()); if (g_micEv) g_micEv->RegisterControlChangeNotify(&g_notes);
+        got = g_micEv && SUCCEEDED(g_micEv->GetMute(&m));
+    }
+    if (got) { s.ok = true; s.id = id; s.muted = m != 0; }
+    if (s.muted) if (auto call = DefaultMic(eCommunications)) if (IdOf(call.Get()) != id) { BOOL cm = FALSE; if (auto ev = EvOf(call.Get())) if (SUCCEEDED(ev->GetMute(&cm)) && !cm) s.muted = false; }   // "muted" only when calls can't hear either
+    std::lock_guard<std::mutex> l(g_mu); g_mic = s;
+}
 void Poll() {
+    PollMic();
     ComPtr<IMMDevice> dev; VolState s;
     if (!g_en || FAILED(g_en->GetDefaultAudioEndpoint(eRender, eConsole, &dev))) { if (g_ev) g_ev->UnregisterControlChangeNotify(&g_notes); g_ev.Reset(); g_defId.clear(); s.ok = false; s.muted = true; s.device = L"No output device"; }
     else {
@@ -65,7 +85,13 @@ void Poll() {
         if (id != g_defId || !g_ev) { bool first = g_defId.empty(); g_defId = id; if (g_ev) g_ev->UnregisterControlChangeNotify(&g_notes); g_ev = EvOf(dev.Get()); if (g_ev) g_ev->RegisterControlChangeNotify(&g_notes); s.device = NameOf(dev.Get()); if (!first && g_onDefault) g_onDefault(); }
         else { std::lock_guard<std::mutex> l(g_mu); s.device = g_vol.device; }
         float f = 0; BOOL m = FALSE;
-        if (g_ev && SUCCEEDED(g_ev->GetMasterVolumeLevelScalar(&f)) && SUCCEEDED(g_ev->GetMute(&m))) { s.ok = true; s.vol = f; s.muted = m != 0; }
+        auto read = [&] { return g_ev && SUCCEEDED(g_ev->GetMasterVolumeLevelScalar(&f)) && SUCCEEDED(g_ev->GetMute(&m)); };
+        bool got = read();
+        if (!got && g_ev) {   // Windows' sound system restarted: the old object stays dead although the device is the same, so make a new one
+            g_ev->UnregisterControlChangeNotify(&g_notes); g_ev = EvOf(dev.Get()); if (g_ev) g_ev->RegisterControlChangeNotify(&g_notes);
+            got = read(); if (got) { Log(L"audio: volume control remade after it stopped answering"); if (g_onDefault) g_onDefault(); }
+        }
+        if (got) { s.ok = true; s.vol = f; s.muted = m != 0; }
     }
     bool ch; { std::lock_guard<std::mutex> l(g_mu); ch = s.ok != g_vol.ok || fabsf(s.vol - g_vol.vol) > 0.0005f || s.muted != g_vol.muted || s.device != g_vol.device; g_vol = s; }
     if (ch) SysNotify();
@@ -111,35 +137,50 @@ void AudioPost(std::function<void()> job) { { std::lock_guard<std::mutex> l(g_qm
 void AudioOnDefaultChanged(std::function<void()> f) { g_onDefault = std::move(f); }
 void AudioStart() { std::thread(Loop).detach(); }
 VolState Volume() { std::lock_guard<std::mutex> l(g_mu); return g_vol; }
+MicState Mic() { std::lock_guard<std::mutex> l(g_mu); return g_mic; }
 int AudioDeviceGen() { return g_devGen; }
 
-void AudioSetVolume(float v) {
-    AudioPost([v] {
-        if (!g_ev) return; float vv = std::clamp(v, 0.f, 1.f);
-        g_ev->SetMasterVolumeLevelScalar(vv, nullptr); if (vv > 0) g_ev->SetMute(FALSE, nullptr);
-        { std::lock_guard<std::mutex> l(g_mu); g_vol.vol = vv; if (vv > 0) g_vol.muted = false; } SysNotify();
+void AudioSetVolume(float v, bool unmute) {
+    // A touchpad or a slider drag asks faster than Windows answers (tens of ms a step): only the newest value waits, or the volume trails behind the fingers.
+    static std::mutex mu; static float want; static bool wantUnmute, waiting;
+    { std::lock_guard<std::mutex> l(mu); want = v; wantUnmute |= unmute; if (waiting) return; waiting = true; }
+    AudioPost([] {
+        float vv; bool unmute;
+        { std::lock_guard<std::mutex> l(mu); vv = std::clamp(want, 0.f, 1.f); unmute = wantUnmute; wantUnmute = waiting = false; }
+        if (!g_ev) return;
+        g_ev->SetMasterVolumeLevelScalar(vv, nullptr); if (vv > 0 && unmute) g_ev->SetMute(FALSE, nullptr);
+        { std::lock_guard<std::mutex> l(g_mu); g_vol.vol = vv; if (vv > 0 && unmute) g_vol.muted = false; } SysNotify();
     });
 }
 void AudioToggleMute() {
     AudioPost([] { if (!g_ev) return; BOOL m = FALSE; g_ev->GetMute(&m); g_ev->SetMute(!m, nullptr); { std::lock_guard<std::mutex> l(g_mu); g_vol.muted = !m; } SysNotify(); });
 }
-void AudioDevices(std::function<void(std::vector<AudioDev>)> cb) {
-    Ask<std::vector<AudioDev>>([] {
-        std::vector<AudioDev> v; ComPtr<IMMDeviceCollection> coll; if (!g_en || FAILED(g_en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &coll))) return v;
+static void Endpoints(EDataFlow flow, std::function<void(std::vector<AudioDev>)> cb) {
+    Ask<std::vector<AudioDev>>([flow] {
+        std::vector<AudioDev> v; ComPtr<IMMDeviceCollection> coll; if (!g_en || FAILED(g_en->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &coll))) return v;
         UINT n = 0; coll->GetCount(&n);
         for (UINT i = 0; i < n; i++) {
             ComPtr<IMMDevice> d; if (FAILED(coll->Item(i, &d))) continue;
-            AudioDev a; a.id = IdOf(d.Get()); a.name = NameOf(d.Get()); a.def = a.id == g_defId;
+            AudioDev a; a.id = IdOf(d.Get()); a.name = NameOf(d.Get()); a.def = a.id == (flow == eRender ? g_defId : g_micId);
             if (auto ev = EvOf(d.Get())) { float f; if (SUCCEEDED(ev->GetMasterVolumeLevelScalar(&f))) a.vol = f; }
             v.push_back(a);
         }
         return v;
     }, std::move(cb));
 }
+void AudioDevices(std::function<void(std::vector<AudioDev>)> cb) { Endpoints(eRender, std::move(cb)); }
+void AudioMics(std::function<void(std::vector<AudioDev>)> cb) { Endpoints(eCapture, std::move(cb)); }
+void AudioSetMicMute(bool mute) {
+    { std::lock_guard<std::mutex> l(g_mu); if (g_mic.ok) g_mic.muted = mute; }   // shown at once; the next look reads back what Windows did
+    AudioPost([mute] {
+        for (ERole r : {eConsole, eCommunications}) if (auto d = DefaultMic(r)) if (auto ev = EvOf(d.Get())) { HRESULT hr = ev->SetMute(mute, nullptr); Log(L"audio: microphone mute %d (role %d) 0x%08x", (int)mute, (int)r, (unsigned)hr); }
+    });
+}
 void AudioSetDefault(const ws& id, std::function<void()> done) {
     AudioPost([id, done] {
         // Checked, retried and logged: a headset that shows up twice (USB and Bluetooth, like the JBL) sometimes ignored the switch and nothing said so.
-        auto now = [] { ComPtr<IMMDevice> d; return g_en && SUCCEEDED(g_en->GetDefaultAudioEndpoint(eRender, eConsole, &d)) ? IdOf(d.Get()) : ws(); };
+        EDataFlow flow = eRender; { ComPtr<IMMDevice> d; ComPtr<IMMEndpoint> e; if (g_en && SUCCEEDED(g_en->GetDevice(id.c_str(), &d)) && SUCCEEDED(d.As(&e))) e->GetDataFlow(&flow); }   // an output or a microphone
+        auto now = [flow] { ComPtr<IMMDevice> d; return g_en && SUCCEEDED(g_en->GetDefaultAudioEndpoint(flow, eConsole, &d)) ? IdOf(d.Get()) : ws(); };
         for (int attempt = 0; attempt < 3; attempt++) {
             ComPtr<IPolicyConfigX> cfg; HRESULT hc = CoCreateInstance(CLSID_PolicyConfigX, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&cfg)), hr[3] = {E_FAIL, E_FAIL, E_FAIL};
             if (SUCCEEDED(hc)) for (int r = 0; r < 3; r++) hr[r] = cfg->SetDefaultEndpoint(id.c_str(), (ERole)r);
@@ -219,5 +260,5 @@ ws AudioShortName(const ws& name) {   // "Headphones (2- Sam's Buds Pro)" -> "Sa
     size_t open = name.find(L" ("); if (open == ws::npos || name.back() != L')') return name;
     ws outer = name.substr(0, open), inner = name.substr(open + 2, name.size() - open - 3);
     if (inner.size() > 3 && iswdigit(inner[0]) && inner[1] == L'-') inner = Trim(inner.substr(2));
-    return (outer == L"Speakers" || outer == L"Headphones" || outer == L"Headset" || outer == L"Headset Earphone" || outer == L"Earphones") ? inner : outer;
+    return (outer == L"Speakers" || outer == L"Headphones" || outer == L"Headset" || outer == L"Headset Earphone" || outer == L"Earphones" || outer == L"Microphone" || outer == L"Headset Microphone" || outer == L"Microphone Array") ? inner : outer;
 }

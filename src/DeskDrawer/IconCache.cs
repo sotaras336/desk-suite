@@ -57,6 +57,7 @@ public static class IconCache
     /// Starts fetching the icons for a freshly loaded folder; anything still queued for the previous folder is dropped.
     public static void Request(IReadOnlyList<FileEntry> entries)
     {
+        Cloud.Refine(entries);
         lock (Gate)
         {
             Queue.Clear(); _gen++;
@@ -86,7 +87,8 @@ public static class IconCache
 
     private static Hit Fetch(FileEntry e)
     {
-        bool own = e.Ext is ".exe" or ".lnk" or ".ico" or ".url" or ".msi" or ".appref-ms" or ".cur" or ".ani";   // these carry their own picture
+        bool own = e.Ext is ".exe" or ".lnk" or ".ico" or ".url" or ".msi" or ".appref-ms" or ".cur" or ".ani"   // these carry their own picture
+            && !Cloud.IsOnlineOnly(e.FullPath);   // reading it from inside an online-only file would download the file
         string key = e.IsDir ? "<dir>" : own ? e.FullPath : e.Ext.Length > 0 ? e.Ext : "<none>";
         if (Cache.TryGetValue(key, out var cached)) return cached;
         var fi = new SHFILEINFO(); uint flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_TYPENAME; uint attrs = 0; string path = e.FullPath;

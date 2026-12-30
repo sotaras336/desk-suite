@@ -45,7 +45,7 @@ public partial class MainWindow
         }
         else { _splitOn = false; _partner = null; }
         foreach (var x in _tabs) x.IsPartner = _splitOn && x == _partner;
-        LayoutPanes(); BindPeer();
+        LayoutPanes(); BindPeer(); RefreshPeer();   // the tab now on the other side was not watched while out of sight
     }
 
     private void ToggleSplit() { SetSplit(!SplitOn); Flash(SplitOn ? "Split view: F6 switches sides, drag files across" : "Split view off"); }
@@ -83,7 +83,7 @@ public partial class MainWindow
         PeerTitle.Text = t.Title; PeerPath.Text = IsVirtual(t.Current) ? "" : t.Current ?? "";
         PeerIcon.Source = t.Icon; PeerGlyph.Text = t.Glyph; PeerGlyph.Visibility = t.Icon == null ? Visibility.Visible : Visibility.Collapsed;
         PeerBackBtn.IsEnabled = t.Back.Count > 0;
-        PeerUpBtn.IsEnabled = t.Current != null && !IsVirtual(t.Current) && Directory.GetParent(t.Current) != null;
+        PeerUpBtn.IsEnabled = Above(t.Current) != null;
         string? msg = t.Loading ? "Loading…" : t.Error ?? (t.Entries is { Count: 0 } ? (t.Current is RecentTag or ThisPcTag ? t.Title + " shows on the side you work on.\nClick the bar above to work on this side." : "This folder is empty") : null);
         PeerMessage.Text = msg ?? ""; PeerMessage.Visibility = msg == null ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(PeerList, "Files on the other side: " + t.Title);
@@ -128,10 +128,11 @@ public partial class MainWindow
     {
         var old = _peerWatch; _peerWatch = null; old?.Dispose(); _peerReload.Stop();
         string? path = SplitOn ? _partner!.Current : null;
+        if (IsUsage(path)) WatchForRemoval(UsageDir(path!));
         if (path == null || IsVirtual(path)) return;
         try
         {
-            var w = new FileSystemWatcher(path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size, InternalBufferSize = 64 * 1024 };
+            var w = new FileSystemWatcher(path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | (Cloud.InRoot(path) ? NotifyFilters.Attributes : 0), InternalBufferSize = 64 * 1024 };
             FileSystemEventHandler h = (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w && !_peerReload.IsEnabled) _peerReload.Start(); });
             w.Created += h; w.Deleted += h; w.Changed += h; w.Renamed += (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w && !_peerReload.IsEnabled) _peerReload.Start(); });
             w.Error += (_, _) => Dispatcher.BeginInvoke(() => { if (_peerWatch == w) { ResetPeerWatcher(); _peerReload.Start(); } });
@@ -176,7 +177,7 @@ public partial class MainWindow
         _partner.Fwd.Push(_partner.Current); NavigateTab(_partner, _partner.Back.Pop(), push: false);
     }
     private void PeerUp_Click(object s, RoutedEventArgs e) => PeerUp();
-    private void PeerUp() { if (SplitOn && _partner!.Current is { } c && !IsVirtual(c) && Directory.GetParent(c) is { } p) NavigateTab(_partner, p.FullName, push: true); }
+    private void PeerUp() { if (SplitOn && Above(_partner!.Current) is { } up) NavigateTab(_partner, up, push: true); }
     private void PeerSwap_Click(object s, RoutedEventArgs e) => SwapSides();
     private void PeerClose_Click(object s, RoutedEventArgs e) => SetSplit(false);
 
@@ -186,7 +187,7 @@ public partial class MainWindow
     {
         if (!SplitOn) return;
         string? dir = en.IsDir ? en.FullPath : FolderBehind(en.FullPath);
-        if (dir != null) NavigateTab(_partner!, dir, push: true); else OpenFile(en.FullPath);
+        if (dir != null) NavigateTab(_partner!, en.IsDir ? Deeper(_partner!.Current, dir) : dir, push: true); else OpenFile(en.FullPath);
     }
 
     private void PeerList_KeyDown(object s, KeyEventArgs e)

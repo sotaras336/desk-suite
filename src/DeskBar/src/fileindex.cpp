@@ -203,18 +203,22 @@ void SpawnScan() {
 // file created or renamed on every drive, and those names are kept here (and saved, so a restart of the bar keeps them) until a scan that started after
 // them has them too. Only names that APPEAR are kept: something deleted or moved away is dropped by the existence check every result goes through anyway.
 struct Fresh { ws path; std::string name, dirs; bool dir; uint64_t t; };   // name and dirs folded, as the index has them
-std::vector<Fresh> g_fresh; std::mutex g_fmu; bool g_freshDirty = false;
+std::vector<Fresh> g_fresh; std::mutex g_fmu; bool g_freshDirty = false; std::atomic<bool> g_freshLoading{false};   // the saved list is still being read
+constexpr size_t kFreshMax = 20000;
 bool FreshSkip(const ws& p) {   // churn nobody searches for: app data, temp and build output (the index has them all anyway, from the next scan)
     ws l = Lower(p);
     for (const wchar_t* s : {L"\\appdata\\", L"\\$recycle.bin", L"\\system volume information", L"\\node_modules\\", L"\\.git\\", L"\\__pycache__\\", L"\\windows\\", L"\\programdata\\", L"\\program files"})
         if (l.find(s) != ws::npos) return true;
     ws n = FileNameOf(l); return n.empty() || n[0] == L'~' || n.ends_with(L".tmp") || n.ends_with(L".crdownload") || n.ends_with(L".part") || n.ends_with(L".partial");
 }
+static Fresh MakeFresh(const ws& path, bool dir, uint64_t t) {
+    ws n = FileNameOf(path), d = DirOf(path); return {path, FoldName(n.c_str(), n.size()), FoldName(d.c_str(), d.size()), dir, t};
+}
 void FreshKeep(const ws& path, bool dir, uint64_t t) {
-    ws n = FileNameOf(path), d = DirOf(path); Fresh f{path, FoldName(n.c_str(), n.size()), FoldName(d.c_str(), d.size()), dir, t};
+    Fresh f = MakeFresh(path, dir, t);
     std::lock_guard<std::mutex> l(g_fmu);
     std::erase_if(g_fresh, [&](const Fresh& x) { return EqI(x.path, path); });
-    g_fresh.push_back(std::move(f)); if (g_fresh.size() > 20000) g_fresh.erase(g_fresh.begin(), g_fresh.begin() + 5000);   // a huge unzip: keep the newest
+    g_fresh.push_back(std::move(f)); if (g_fresh.size() > kFreshMax) g_fresh.erase(g_fresh.begin(), g_fresh.begin() + 5000);   // a huge unzip: keep the newest
     g_freshDirty = true;
 }
 bool IsLink(const ws& path) {   // links loop and list things twice; cloud folders are reparse points too, and fine
@@ -243,15 +247,24 @@ void FreshAdd(const ws& path) {
 }
 ws FreshFile() { return DataPath(L"freshfiles.txt"); }
 void FreshSave() {   // one path per line; only when something changed
+    if (g_freshLoading) return;   // not while the saved list is still being read: the file would be cut down to what arrived meanwhile
     std::string out; { std::lock_guard<std::mutex> l(g_fmu); if (!g_freshDirty) return; g_freshDirty = false; for (auto& f : g_fresh) out += Narrow(f.path) + "\n"; }
     WriteAtomic(FreshFile(), out);
 }
-void FreshLoad() {   // what was new when the bar last ran; time 0, so the first scan that finishes takes over
-    std::string in; if (!ReadAll(FreshFile(), in)) return;
-    for (size_t a = 0, b; (b = in.find('\n', a)) != std::string::npos; a = b + 1) {
+// What was new when the bar last ran; time 0, so the first scan that finishes takes over. Windows is asked about every path, which takes seconds for a
+// long list, so this runs off the screen thread: it is read off to the side and put in with one step, under whatever the watchers added meanwhile.
+void FreshLoad() {
+    std::string in; std::vector<Fresh> old; std::unordered_set<ws> seen;
+    if (ReadAll(FreshFile(), in)) for (size_t a = 0, b; (b = in.find('\n', a)) != std::string::npos; a = b + 1) {
         ws p = Widen(in.substr(a, b - a)); DWORD at = p.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(p.c_str());
-        if (at != INVALID_FILE_ATTRIBUTES) FreshKeep(p, (at & FILE_ATTRIBUTE_DIRECTORY) != 0, 0);
+        if (at != INVALID_FILE_ATTRIBUTES && seen.insert(Lower(p)).second) old.push_back(MakeFresh(p, (at & FILE_ATTRIBUTE_DIRECTORY) != 0, 0));
     }
+    std::lock_guard<std::mutex> l(g_fmu);
+    seen.clear(); for (auto& f : g_fresh) seen.insert(Lower(f.path));
+    std::erase_if(old, [&](const Fresh& f) { return seen.contains(Lower(f.path)); });
+    old.insert(old.end(), std::make_move_iterator(g_fresh.begin()), std::make_move_iterator(g_fresh.end()));
+    if (old.size() > kFreshMax) old.erase(old.begin(), old.end() - kFreshMax);
+    g_fresh = std::move(old); if (!g_fresh.empty()) g_freshDirty = true; g_freshLoading = false;
 }
 HANDLE OpenWatch(const ws& root) {
     HANDLE h = CreateFileW(root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
@@ -290,7 +303,14 @@ void StartWatch(HWND wnd, const ws& root) {
     d->t = std::thread([root, h, stop = d->stop] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); WatchLoop(root, h, stop); });
     g_watches.push_back(std::move(d));
 }
+constexpr UINT kWatchMsg = WM_APP + 1; std::atomic<HWND> g_driveWnd{};   // FreshWatch below: the watches are only touched on this thread
 LRESULT CALLBACK DriveProc(HWND wnd, UINT m, WPARAM w, LPARAM l) {
+    if (m == kWatchMsg) {
+        std::vector<ws> back;
+        for (auto& d : g_watches) if (w & (1u << (towupper(d->root[0]) - L'A'))) { if (l) { if (!d->t.joinable()) back.push_back(d->root); } else { StopWatch(*d); Log(L"file index: let go of %s (the card is being ejected)", d->root.c_str()); } }
+        for (auto& r : back) StartWatch(wnd, r);
+        return 0;
+    }
     if (m != WM_DEVICECHANGE || !l) return DefWindowProcW(wnd, m, w, l);
     auto* hdr = (DEV_BROADCAST_HDR*)l;
     if (hdr->dbch_devicetype == DBT_DEVTYP_HANDLE) {
@@ -311,11 +331,11 @@ LRESULT CALLBACK DriveProc(HWND wnd, UINT m, WPARAM w, LPARAM l) {
 }
 // Every fixed or removable drive, whole (projects live in C:\ too); what changes all the time there (Windows, Program Files, app data) is left out by FreshSkip.
 void FreshStart() {
-    FreshLoad();
+    g_freshLoading = true; std::thread(FreshLoad).detach();   // on the screen thread a long list held the bar up until the supervisor restarted it
     std::thread([] {   // its own hidden top-level window: a message-only one does not hear that a drive arrived
         WNDCLASSW wc{}; wc.lpfnWndProc = DriveProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"DB3.Drives"; RegisterClassW(&wc);
         HWND wnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
-        for (auto& r : Roots()) StartWatch(wnd, r);
+        g_driveWnd = wnd; for (auto& r : Roots()) StartWatch(wnd, r);
         MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
     }).detach();
 }
@@ -327,6 +347,22 @@ void FreshPrune() {   // a scan that started at g_scanStart has everything older
 struct Hit { uint32_t i; double s; };
 std::vector<std::string> Tokens(const std::string& folded);
 bool WordStart(std::string_view n, const std::string& t);
+// How well a name fits, and how much where it lives counts: shared by the index search and by StillMatching, so a row keeps its place when the answer arrives.
+static double NameScore(std::string_view name, std::string_view stem, bool dir, const std::string& qs, const std::string& first, bool inName) {
+    double v = stem == qs ? 120 : name.compare(0, first.size(), first) == 0 ? 100 : WordStart(name, first) ? 85 : name.find(first) != std::string_view::npos ? 55 : 45;
+    if (!inName) v -= 8;
+    return v + (dir ? 3 : 0) - std::min(10.0, name.size() * 0.08);
+}
+static double PlaceScore(const std::vector<std::string_view>& chain, int depth) {   // chain: the folded folders above it, top-level one first
+    static const std::string user = [] { ws h = FileNameOf(KnownFolder(FOLDERID_Profile)); return FoldName(h.c_str(), h.size()); }();
+    double s = -std::min(12.0, depth * 0.8);
+    bool mine = chain.size() >= 2 && chain[0] == "users" && chain[1] == user, app = mine && chain.size() >= 3 && chain[2] == "appdata";
+    bool sys = !chain.empty() && (chain[0] == "windows" || chain[0] == "programdata" || chain[0] == "program files" || chain[0] == "program files (x86)");
+    bool noise = false; for (auto n : chain) if (n == "node_modules" || n == ".git" || n == "site-packages" || n == "winsxs" || n == ".cache" || n == "__pycache__") { noise = true; break; }
+    if (mine && !app) s += 5; else if (app || sys) s -= 6;
+    if (noise) s -= 10;
+    return s;
+}
 // The new files that fit a query, scored the way Rank scores the index (same words rule, same name scores, the same bonus for your own folders), best first.
 std::vector<std::pair<ws, double>> FreshFind(const std::string& folded) {
     std::vector<std::pair<ws, double>> out; auto toks = Tokens(folded); size_t total = 0; for (auto& t : toks) total += t.size(); if (toks.empty() || total < 2) return out;
@@ -386,9 +422,7 @@ std::vector<Hit> Rank(const Index& ix, const std::string& folded, size_t keep, c
             }
             if (!ok) continue;
             bool d = ix.dir[ei]; std::string_view stem = name; if (!d) { size_t dot = stem.rfind('.'); if (dot != std::string_view::npos && dot > 0) stem = stem.substr(0, dot); }
-            double v = stem == qs ? 120 : name.compare(0, toks[0].size(), toks[0]) == 0 ? 100 : WordStart(name, toks[0]) ? 85 : name.find(toks[0]) != std::string_view::npos ? 55 : 45;
-            if (!inName) v -= 8;
-            v += d ? 3 : 0; v -= std::min(10.0, name.size() * 0.08); mine.push_back({ei, v});
+            mine.push_back({ei, NameScore(name, stem, d, qs, toks[0], inName)});
             if (++found >= 3000000) return;
         }
     };
@@ -402,17 +436,11 @@ std::vector<Hit> Rank(const Index& ix, const std::string& folded, size_t keep, c
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.i < y.i; }); hits.erase(std::unique(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.i == y.i; }), hits.end());
     size_t top = std::min<size_t>(hits.size(), 20000);   // the best by name; then where each one lives decides, so a common name (readme) doesn't fill the list with Program Files
     std::partial_sort(hits.begin(), hits.begin() + top, hits.end(), [](const Hit& x, const Hit& y) { return x.s > y.s; }); hits.resize(top);
-    static const std::string user = [] { ws h = FileNameOf(KnownFolder(FOLDERID_Profile)); return FoldName(h.c_str(), h.size()); }();
     std::vector<std::string_view> chain;   // the folders above one hit, top-level one first: ("users", "me", "documents", ...)
     for (auto& h : hits) {
         chain.clear(); uint32_t q = ix.parent[h.i]; while (!(q & kRoot)) { chain.push_back(ix.Folded(q)); q = ix.parent[q]; }
         std::reverse(chain.begin(), chain.end()); int depth = (int)chain.size() + 1; for (char c : ix.roots[q & ~kRoot]) depth += c == '\\';
-        h.s -= std::min(12.0, depth * 0.8);
-        bool mine = chain.size() >= 2 && chain[0] == "users" && chain[1] == user, app = mine && chain.size() >= 3 && chain[2] == "appdata";
-        bool sys = !chain.empty() && (chain[0] == "windows" || chain[0] == "programdata" || chain[0] == "program files" || chain[0] == "program files (x86)");
-        bool noise = false; for (auto n : chain) if (n == "node_modules" || n == ".git" || n == "site-packages" || n == "winsxs" || n == ".cache" || n == "__pycache__") { noise = true; break; }
-        if (mine && !app) h.s += 5; else if (app || sys) h.s -= 6;
-        if (noise) h.s -= 10;
+        h.s += PlaceScore(chain, depth);
     }
     size_t keepN = std::min(hits.size(), keep); std::partial_sort(hits.begin(), hits.begin() + keepN, hits.end(), [](const Hit& x, const Hit& y) { return x.s > y.s; }); hits.resize(keepN); return hits;
 }
@@ -455,6 +483,26 @@ void FileIndexWarm() {   // reads ahead the part every search walks (the folded 
 
 int FileIndexBuild() { return FileIndexBuildMain(); }   // --buildindex
 
+// The same rule as the search itself (every word in the name or a folder above it, one at least in the name), so nothing kept here is something it would not find.
+std::vector<Result> StillMatching(const ws& query, std::vector<Result> shown) {
+    ws q = Trim(query); std::string fq = FoldName(q.c_str(), q.size()); auto toks = Tokens(fq); size_t total = 0; for (auto& t : toks) total += t.size(); if (toks.empty() || total < 2) return {};
+    std::string qs; for (auto& t : toks) qs += (qs.empty() ? "" : " ") + t;
+    std::erase_if(shown, [&](Result& r) {
+        ws n = FileNameOf(r.target), d = DirOf(r.target); std::string name = FoldName(n.c_str(), n.size()), dirs = FoldName(d.c_str(), d.size()); bool inName = true, any = false;
+        for (auto& t : toks) if (name.find(t) != std::string::npos) any = true; else { inName = false; if (dirs.find(t) == std::string::npos) return true; }
+        if (!any) return true;
+        bool dir = r.kind == RKind::Folder; std::string_view stem = name; if (!dir) { size_t dot = stem.rfind('.'); if (dot != std::string_view::npos && dot > 0) stem = stem.substr(0, dot); }
+        std::vector<std::string_view> chain; std::string_view rest = dirs; for (size_t p; (p = rest.find('\\')) != std::string_view::npos; rest.remove_prefix(p + 1)) chain.push_back(rest.substr(0, p));
+        chain.push_back(rest); chain.erase(chain.begin()); std::erase_if(chain, [](std::string_view c) { return c.empty(); });   // without the drive
+        r.score = (NameScore(name, stem, dir, qs, toks[0], inName) + PlaceScore(chain, (int)chain.size() + 1)) * 0.7;
+        return false;
+    });
+    return shown;
+}
+
+void FreshWatch(DWORD mask, bool on) {   // waits until the handles are closed, so the eject that follows is not refused by us
+    DWORD_PTR r = 0; if (HWND w = g_driveWnd) SendMessageTimeoutW(w, kWatchMsg, mask, on, SMTO_ABORTIFHUNG, 3000, &r);
+}
 void SearchFiles(const ws& q, std::function<void(std::vector<Result>)> cb) {
     static std::once_flag once; std::call_once(once, [] { std::thread(Worker).detach(); });
     uint64_t id = ++g_latest; { std::lock_guard<std::mutex> l(g_rmu); g_req = {q, id, std::move(cb)}; g_haveReq = true; } g_rcv.notify_one();
@@ -544,7 +592,11 @@ bool FreshSelfTest(ws& detail) {
     wchar_t tp[MAX_PATH]; GetTempPathW(MAX_PATH, tp); ws away = ws(tp) + Fmt(L"db3-selftest-move-%lu", GetCurrentProcessId()), in = root + L"\\moved";   // temp is in AppData: unseen until moved
     CreateDirectoryW(away.c_str(), nullptr); h = CreateFileW((away + L"\\qwvx inside.txt").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     bool moved = false; if (MoveFileW(away.c_str(), in.c_str())) for (int i = 0; i < 60 && !moved; i++) { Sleep(50); moved = !FreshFind("qwvx inside").empty(); }
-    FreshSave(); { std::lock_guard<std::mutex> l(g_fmu); g_fresh.clear(); } FreshLoad(); bool kept = !FreshFind("zqxv notes").empty() && !FreshFind("qwvx inside").empty();
+    // A restart, with the watcher reporting a file while the saved list is still being read: nothing is lost or listed twice, and the file is not cut down.
+    FreshSave(); { std::lock_guard<std::mutex> l(g_fmu); g_fresh.clear(); }
+    g_freshLoading = true; FreshKeep(file, false, Now()); FreshSave(); FreshLoad();
+    size_t copies; { std::lock_guard<std::mutex> l(g_fmu); copies = std::count_if(g_fresh.begin(), g_fresh.end(), [&](const Fresh& f) { return EqI(f.path, file); }); }
+    bool kept = copies == 1 && !FreshFind("qwvx inside").empty();
     DeleteFileW(file.c_str()); DeleteFileW((in + L"\\qwvx inside.txt").c_str()); RemoveDirectoryW(in.c_str()); RemoveDirectoryW(root.c_str());
     detail = Fmt(L"found after %d ms: %d, inside a moved folder: %d, kept over a restart: %d, app data and downloads in progress left out: %d", ms, (int)found, (int)moved, (int)kept, (int)skipped); return found && moved && kept && skipped;
 }

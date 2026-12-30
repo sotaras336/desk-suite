@@ -79,10 +79,11 @@ public partial class MainWindow
             m.Items.Add(MI("Open", "", () => Navigate(path), bold: true));
             m.Items.Add(MI("Open in new tab", "", () => NewTab(path)));
             m.Items.Add(MI("Open in Terminal", "", () => OpenTerminal(path)));
+            AddUsageItem(m.Items, path);
             m.Items.Add(new Separator());
             m.Items.Add(MI(pinned ? "Unpin from Home" : "Pin to Home", pinned ? "" : "", () => TogglePin(path, !pinned)));
             m.Items.Add(MI("Copy as path", "", () => { try { Clipboard.SetText("\"" + path + "\""); } catch { } }));
-            m.Items.Add(MI("Properties", "", () => ShellOps.Properties(path, Hwnd)));
+            m.Items.Add(MI("Properties", "", () => PropertiesOf(path)));
             m.IsOpen = true; e.Handled = true;
         };
     }
@@ -105,6 +106,7 @@ public partial class MainWindow
         return c;
     }
     private static void RereadDrives() => Task.Run(() => { try { _drivesCache = ReadDrives(); DrivesChanged?.Invoke(); } catch { } });   // a disk was plugged in or pulled out
+    static MainWindow() => CardSlots.Changed += RereadDrives;   // a card went in or out: the drive list and the sidebar follow
     internal static void PrewarmDrives() => Task.Run(() => { try { _drivesCache ??= ReadDrives(); } catch { } });
 
     private static List<(string Root, string Name, long Free, long Total)> ReadDrives()
@@ -112,13 +114,14 @@ public partial class MainWindow
         var list = new List<(string, string, long, long)>();
         foreach (var d in DriveInfo.GetDrives())
         {
+            if (!CardSlots.Listed(d.Name)) continue;
             long total = 0, free = 0; string label = "";
             try { if (Reach.Dir(d.Name) && d.IsReady) { total = d.TotalSize; free = d.AvailableFreeSpace; label = d.VolumeLabel; } } catch { }
             Labels[d.Name] = label;
             if (total == 0) continue;
             list.Add((d.Name, (label.Length > 0 ? label : d.DriveType == DriveType.Removable ? "USB Drive" : "Local Disk") + " (" + d.Name.TrimEnd('\\') + ")", free, total));
         }
-        try { foreach (var dev in Mtp.Devices()) { var (pfree, ptotal) = Mtp.Space(dev); list.Add((Mtp.Tag + dev, dev, pfree, ptotal)); } } catch { }   // phones: no drive letter, found through the shell
+        try { foreach (var dev in Mtp.Devices()) list.Add((Mtp.Tag + dev, dev, 0, 0)); } catch { }   // phones: no drive letter, found through the shell. Their storage is read per tile (ShowPhoneSpace): it can be slow
         return list;
     }
 
@@ -132,6 +135,26 @@ public partial class MainWindow
         track.Child = fill; return track;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Free, long Total)> _phoneSpace = new();   // as last read: shown at once, so a tile doesn't change under the eye
+    internal static Func<string, (long Free, long Total)> PhoneSpace = Mtp.Space;   // the self-test stands in for a phone
+
+    /// The same glyph as the phone's sidebar row, where a drive has its picture.
+    private TextBlock PhoneGlyph(double size)
+    {
+        var g = new TextBlock { Text = "\uE8EA", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = size * 0.8, Width = size, Height = size, Padding = new Thickness(0, size * 0.1, 0, 0), TextAlignment = TextAlignment.Center };
+        g.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+        return g;
+    }
+
+    /// Shows what was read last, then reads the phone off the window's thread. show(free, total): total 0 = no bar.
+    private void ShowPhoneSpace(string root, Action<long, long> show)
+    {
+        string dev = root[Mtp.Tag.Length..];
+        var last = _phoneSpace.GetValueOrDefault(dev); show(last.Free, last.Total);
+        var read = PhoneSpace;
+        Task.Run(() => { try { var now = read(dev); _phoneSpace[dev] = now; Dispatcher.BeginInvoke(() => show(now.Free, now.Total)); } catch { } });
+    }
+
     /// Home's compact drive cards. Returns how many were shown.
     private int DrivesSection(UIElementCollection c, List<(string, Image, int)> icons)
     {
@@ -139,12 +162,20 @@ public partial class MainWindow
         var wrap = new FillWrap { MinItemWidth = 300 }; var drives = Drives();
         foreach (var (root, name, free, total) in drives)
         {
+            bool phone = Mtp.Is(root);
             var card = Card(name, $"{FileEntry.FormatSize(free)} free of {FileEntry.FormatSize(total)}", out var img, 300);
-            icons.Add((root, img, 64));
+            if (phone) { var g = PhoneGlyph(40); g.HorizontalAlignment = HorizontalAlignment.Left; g.VerticalAlignment = VerticalAlignment.Center; ((Grid)card.Child).Children.Add(g); }
+            else icons.Add((root, img, 64));
             var bar = UsageBar(free, total, 0); bar.Width = double.NaN; ((Border)bar.Child).Width = double.NaN; bar.Child = null;
             var fill = new Border { Height = 5, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left }; fill.SetResourceReference(Border.BackgroundProperty, total > 0 && (double)(total - free) / total > 0.9 ? "Error" : "Accent");
             bar.Child = fill; double used = total > 0 ? (double)(total - free) / total : 0; bar.SizeChanged += (_, _) => fill.Width = bar.ActualWidth * used;   // stretches with the card
-            ((StackPanel)((Grid)card.Child).Children[1]).Children.Add(bar);
+            var text = (StackPanel)((Grid)card.Child).Children[1]; text.Children.Add(bar);
+            if (phone) ShowPhoneSpace(root, (fr, all) =>
+            {   // the bar keeps its room while empty, so nothing moves when the numbers arrive
+                used = all > 0 ? (double)(all - fr) / all : 0; bar.Visibility = all > 0 ? Visibility.Visible : Visibility.Hidden;
+                fill.Width = bar.ActualWidth * used; fill.SetResourceReference(Border.BackgroundProperty, used > 0.9 ? "Error" : "Accent");
+                ((TextBlock)text.Children[1]).Text = all > 0 ? $"{FileEntry.FormatSize(fr)} free of {FileEntry.FormatSize(all)}" : "Phone";
+            });
             card.MouseLeftButtonUp += (_, _) => Navigate(root);
             if (card is TapBorder tap) A11y.Button(tap, null, () => Navigate(root));
             card.MouseDown += (_, e) => { if (e.ChangedButton == MouseButton.Middle) AddTab(root); };
@@ -161,15 +192,26 @@ public partial class MainWindow
         var wrap = new WrapPanel(); var drives = Drives();
         foreach (var (root, name, free, total) in drives)
         {
-            var img = new Image { Width = 96, Height = 96, HorizontalAlignment = HorizontalAlignment.Center };
-            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            icons.Add((root, img, 128));
+            bool phone = Mtp.Is(root);
             var sp = new StackPanel { Width = 190 };
-            sp.Children.Add(img);
+            if (phone) sp.Children.Add(PhoneGlyph(96));
+            else
+            {
+                var img = new Image { Width = 96, Height = 96, HorizontalAlignment = HorizontalAlignment.Center };
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                icons.Add((root, img, 128));
+                sp.Children.Add(img);
+            }
             var t = Label(name, 14, "Fg"); t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new Thickness(0, 8, 0, 0); sp.Children.Add(t);
             var bar = UsageBar(free, total, 150); bar.HorizontalAlignment = HorizontalAlignment.Center; sp.Children.Add(bar);
             var f = Label(total > 0 ? $"{FileEntry.FormatSize(free)} free of {FileEntry.FormatSize(total)}" : "Phone", 12, "FgDim"); f.HorizontalAlignment = HorizontalAlignment.Center; f.Margin = new Thickness(0, 4, 0, 0); sp.Children.Add(f);
-            var tile = A11y.Button(new TapBorder { Child = sp, Padding = new Thickness(10, 12, 10, 12), Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = root }, null, () => Navigate(root));
+            if (phone) ShowPhoneSpace(root, (fr, all) =>
+            {
+                var drawn = UsageBar(fr, all, 150); var fill = drawn.Child; drawn.Child = null; bar.Child = fill;
+                bar.Visibility = all > 0 ? Visibility.Visible : Visibility.Hidden;
+                f.Text = all > 0 ? $"{FileEntry.FormatSize(fr)} free of {FileEntry.FormatSize(all)}" : "Phone";
+            });
+            var tile = A11y.Button(new TapBorder { Child = sp, Padding = new Thickness(10, 12, 10, 12), Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = phone ? name : root }, null, () => Navigate(root));
             tile.MouseEnter += (_, _) => tile.SetResourceReference(Border.BackgroundProperty, "CardHover");
             tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
             tile.MouseLeftButtonUp += (_, _) => Navigate(root);
@@ -180,9 +222,10 @@ public partial class MainWindow
                 m.Items.Add(MI("Open", "", () => Navigate(root), bold: true));
                 m.Items.Add(MI("Open in new tab", "", () => NewTab(root)));
                 m.Items.Add(MI("Open in Terminal", "", () => OpenTerminal(root)));
-                if (Eject.Can(root)) m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(root)));
+                AddUsageItem(m.Items, root);
+                if (Eject.Can(root)) { m.Items.Add(MI("Eject", "\uF847", () => EjectDrive(root))); if (CardSlots.IsRemovable(root)) CardSlots.Check(root); }   // the card may have left unsaid
                 m.Items.Add(new Separator());
-                m.Items.Add(MI("Properties", "", () => ShellOps.Properties(root, Hwnd)));
+                m.Items.Add(MI("Properties", "", () => PropertiesOf(root)));
                 _menuScreen = PointToScreen(e.GetPosition(this)); m.Items.Add(MoreMenu(new List<string> { root }, true));
                 m.IsOpen = true; e.Handled = true;
             };
@@ -219,7 +262,10 @@ public partial class MainWindow
         text.Children.Add(Label(Path.GetFileName(path), 14, "Fg"));
         text.Children.Add(Label(Friendly(Path.GetDirectoryName(path) ?? ""), 12, "FgDim"));
         var t = Label(Ago(when), 12, "FgDim"); t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(16, 0, 0, 0);
-        Grid.SetColumn(text, 1); Grid.SetColumn(t, 2); g.Children.Add(img); g.Children.Add(text); g.Children.Add(t);
+        Grid.SetColumn(text, 1); Grid.SetColumn(t, 2); var pic = new Grid { Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+        pic.Children.Add(img);
+        if (Cloud.InRoot(path)) try { pic.Children.Add(new CloudBadge { Width = 12, Height = 12, Margin = new Thickness(-3, 0, 0, -2), Mark = Cloud.From(path, File.GetAttributes(path), false) }); } catch { }
+        g.Children.Add(pic); g.Children.Add(text); g.Children.Add(t);
         var row = A11y.Button(new TapBorder { Child = g, CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = path }, null, () => OpenFile(path));   // Enter opens it, as a click does
         row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "CardHover");
         row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;

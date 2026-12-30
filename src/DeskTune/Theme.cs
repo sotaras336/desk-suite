@@ -18,8 +18,10 @@ public static class Theme
         new("pink", "Pink", 336, true, 0), new("blue", "Blue", -1, false, 0), new("purple", "Purple", 268, false, 0), new("teal", "Teal", 176, false, 0),
         new("green", "Green", 140, false, 0), new("orange", "Orange", 26, false, 0), new("red", "Red", 354, false, 0),
         new("black", "Black", -1, false, 1), new("white", "White", -1, false, 2), new("glass", "Glass", -1, false, 3),
+        new("dark", "Dark", 250, false, 0, 1, 0.06), new("light", "Light", 212, false, 2),   // dark = "custom:250:54:100:6:0:223"; light = White with very light blue backgrounds (kind 2 with a hue)
     };
 
+    public const string Default = "dark";   // what a PC with no colour chosen wears (DeskBar's kDefaultTheme)
     public static ThemeDef Current { get; private set; } = All[0];
     public static bool IsLight => Current.Kind == 2;
     public static bool IsGlass => Current.Kind == 3 && !SystemParameters.HighContrast;   // high contrast: solid system colours, no see-through
@@ -29,7 +31,7 @@ public static class Theme
     /// The hue a fade runs to ("custom:<hue>:<fade>:<sat>:<val>:<soft>:<fadeHue>", picked in DeskBar): -1 = a lighter, hue-shifted shade.
     public static double FadeHue = -1;
     /// The id to save: Current.Id plus the fade of a ready-made colour ("blue:40").
-    public static string FullId = "black";
+    public static string FullId = Default;
 
     /// The colour turned toward a lighter, hue-shifted shade as far as the gradient strength g (0-100) says; k = how much lighter per point.
     public static Color Shift(Color c, double g, double k)
@@ -51,10 +53,11 @@ public static class Theme
         var br = new LinearGradientBrush(a, b, 45); br.Freeze(); return br;
     }
 
-    /// Black, like Windows' own dark mode, unless the settings (or --theme) say otherwise.
+    /// Dark, unless the settings (or --theme) say otherwise.
     public static void Load(string? id)
     {
         Grad = -1; FadeHue = -1;
+        if (string.IsNullOrWhiteSpace(id)) id = Default;
         var inv = System.Globalization.CultureInfo.InvariantCulture; var parts = (id ?? "").Split(':');
         if (parts.Length > 1 && parts[0] == "custom" && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, inv, out var hue))
         {
@@ -67,8 +70,9 @@ public static class Theme
         {   // a ready-made colour, optionally with a fade: "blue:40"
             if (parts.Length > 1 && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, inv, out var gs)) Grad = Math.Clamp(gs, 0, 100);
             if (parts[0] == "accent" && WindowsAccentHue() is { } ah) Current = new ThemeDef("accent", "Windows accent", ah, false, 0);
-            else Current = All.FirstOrDefault(t => string.Equals(t.Id, parts[0], StringComparison.OrdinalIgnoreCase)) ?? All.First(t => t.Id == (string.IsNullOrWhiteSpace(parts[0]) ? "black" : "blue"));   // no theme yet: Black; a name nobody knows (a broken file, a grey Windows accent): Blue, as DeskBar does
+            else Current = All.FirstOrDefault(t => string.Equals(t.Id, parts[0], StringComparison.OrdinalIgnoreCase)) ?? All.First(t => t.Id == "blue");   // a name nobody knows (a broken file, a grey Windows accent): Blue, as DeskBar does
         }
+        if (Current.Id == "dark") { FadeHue = 223; if (Grad < 0) Grad = 54; }   // the Dark colour comes with its fade
         FullId = Current.Kind == 0 && Grad >= 0 && !Current.Id.StartsWith("custom:") ? Current.Id + ":" + (int)Grad : Current.Id;
     }
 
@@ -89,7 +93,7 @@ public static class Theme
     /// name with the fade ("blue:40"); anything else is "custom:<hue>:<fade>", with ":<vividness>:<light>" when either is below 100.
     public static string ColourId(double t, string? baseId, bool moved, double hue, double fade, double sat)
     {
-        int z = LightZone(t); if (z != 0) return z == 1 ? "black" : "white";
+        int z = LightZone(t); if (z != 0) return z == 1 ? "black" : !moved && baseId == "light" ? "light" : "white";
         string f = ":" + (int)Math.Round(fade, MidpointRounding.AwayFromZero); if (baseId != null && !moved) return baseId + f;   // rounded as DeskBar rounds (lroundf), so the same spot gives the same id in every app
         int sv = (int)Math.Round(sat), v = (int)Math.Round(LightVal(t) * 100);
         return "custom:" + (int)Math.Round(hue, MidpointRounding.AwayFromZero) + f + (sv < 100 || v < 100 ? ":" + sv + ":" + v : "");
@@ -103,7 +107,7 @@ public static class Theme
     /// The accent in two tones, light to deep: Pink #FFCCF9 to #F61693, every other theme a light and a deep shade of its own accent.
     public static Brush Duo()
     {
-        var g = Current.Soft ? new LinearGradientBrush(Color.FromRgb(0xFF, 0xCC, 0xF9), Color.FromRgb(0xF6, 0x16, 0x93), 45) : new LinearGradientBrush(Col(0xCCEEFF), Col(0x1690F6), 45);
+        var g = Current.Soft ? new LinearGradientBrush(Color.FromRgb(0xFF, 0xCC, 0xF9), Color.FromRgb(0xF6, 0x16, 0x93), 45) : new LinearGradientBrush(Col(Current.Kind == 2 ? 0x3FA9F6u : 0xCCEEFF), Col(0x1690F6), 45);   // on white the pale end was too faint to read
         g.Freeze(); return g;
     }
 
@@ -117,6 +121,7 @@ public static class Theme
             bool white = t.Kind == 2;
             if (white && rgb == 0xFFFFFF) r = g = b = 0x1B / 255.0;          // text and highlights: white -> near black
             else if (white && rgb == 0x000000) r = g = b = 1;                // text on accent fills
+            else if (blue && l < 0.5 && white && t.Hue >= 0) FromHsl(t.Hue, 1, 1 - l * 0.16, out r, out g, out b);   // Light: White's backgrounds in very light blue
             else if (blue && l < 0.5) { r = g = b = white ? 1 - l * 0.3 : l * (t.Kind == 3 ? 0.3 : 0.5); if (t.Kind == 3) al *= 0.24; }   // backgrounds go neutral; glass: mostly the blurred wallpaper, a faint dark veil (the suite's one glass look, same numbers as DeskBar core.cpp)
             else if (blue && white) FromHsl(h, s, l * 0.72, out r, out g, out b);   // accents need contrast on a light surface
             else if (white && s < 0.1 && l < 0.35) r = g = b = 1 - l;        // dark greys
@@ -197,6 +202,37 @@ public static class SharedTheme
     public static string File => System.IO.Path.Combine(Dir, "theme.txt");
     static string Own => System.IO.Path.Combine(Dir, "theme-" + App + ".txt");
     static string? ReadFile(string f) { try { var t = System.IO.File.ReadAllText(f).Trim(); return t.Length is > 0 and < 200 ? t : null; } catch { return null; } }
+    /// No Desk colour was ever chosen: start in Windows' app mode (light or dark), decided once and remembered in theme.txt.
+    /// The same rule as DeskBar's SharedThemeFirst (deskapps.cpp), so it doesn't matter which app starts first. Call before the first window.
+    public static void First()
+    {
+        try
+        {
+            if (System.IO.File.Exists(File) || Separate) return;
+            string root = System.IO.Path.GetDirectoryName(Dir.TrimEnd('\\'))!;
+            // DeskBar saves "" until a colour is picked; DeskDrawer saves its default unasked ("black" up to 4.10), so only another colour counts
+            string id = Saved(root, "DeskBar3") ?? (Saved(root, "DeskDrawer") is { } d && d != "black" && !d.StartsWith("dark") ? d : null) ?? (AppsLight() ? "light" : "dark");
+            System.IO.Directory.CreateDirectory(Dir); string tmp = File + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId;
+            System.IO.File.WriteAllText(tmp, id);
+            try { System.IO.File.Move(tmp, File); } catch { System.IO.File.Delete(tmp); }   // another app got there first: its answer stands
+        }
+        catch { }
+    }
+    static string? Saved(string root, string app)
+    {
+        try
+        {
+            using var j = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, app, "settings.json")));
+            return j.RootElement.GetProperty("Theme").GetString() is { Length: > 0 and < 200 } t ? t : null;
+        }
+        catch { return null; }
+    }
+    static bool AppsLight()
+    {
+        if (Environment.GetEnvironmentVariable("DESK_APPS_LIGHT") is { Length: > 0 } stand) return stand != "0";   // the tests' stand-in for the Windows setting
+        using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        return k?.GetValue("AppsUseLightTheme") is not int v || v != 0;   // no value = light, as Windows itself reads it
+    }
     /// This app's colour: its own if it has one, else the suite's.
     public static string? Read() => ReadFile(Own) ?? ReadFile(File);
     /// "Same colour for every app" is off: this app has its own colour.

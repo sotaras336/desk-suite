@@ -1,10 +1,11 @@
 #include "pch.h"
 #include "bar.h"
 #include "flyout.h"
+#include <dbt.h>
 
 // The notification area. Apps announce their icons by sending a message to the window called "Shell_TrayWnd"; we create our own window
 // with that name (above Windows' hidden one), ask every app to re-announce itself ("TaskbarCreated"), draw their icons on our bars and
-// forward clicks. Known limit: taskbar progress bars and overlay badges can't be shown (apps send them to Windows' internal taskbar).
+// forward clicks. Taskbar progress comes to this window too (taskprogress.cpp); overlay badges are not handled.
 namespace {
 struct TrayIcon {
     HWND hwnd = nullptr; UINT id = 0; GUID guid{}; UINT callback = 0; HICON hicon = nullptr; ws tip, exe; bool hidden = false, eject = false; UINT version = 0; ImgP img;   // eject: the bar's own "safely remove" icon, no app behind it
@@ -22,7 +23,7 @@ bool IsWindowsOwn(const GUID& g, HWND h) {
 }
 bool IsPromoted(const TrayIcon& i) { for (auto& p : S.promotedTrayIcons) if (EqI(p, i.exe)) return true; return false; }
 
-void EjectSync();
+void EjectSync(); void EjectShow();
 void QueueChanged() {   // icons change in bursts: never rebuild inside the message another program is waiting on
     if (g_changePending) return; g_changePending = true;
     UiOnce(60, [] { g_changePending = false; TrayRefresh(); });
@@ -58,7 +59,11 @@ LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     if (m == WM_COMMAND && LOWORD(w) == 407) { ToggleDesktop(); return 0; }   // other apps' "show desktop" (Shell.Application.ToggleDesktop) reaches us, not Explorer
-    if (m == WM_DEVICECHANGE && (w == 0x8000 || w == 0x8004)) { UiOnce(800, [] { EjectSync(); }); return TRUE; }   // a drive arrived or left; its letter takes a moment
+    if (m == WM_DEVICECHANGE && (w == 0x8000 || w == 0x8004)) {   // a drive or a card arrived or left; its letter takes a moment
+        auto* v = (DEV_BROADCAST_VOLUME*)l; if (w == DBT_DEVICEREMOVECOMPLETE && v && v->dbcv_devicetype == DBT_DEVTYP_VOLUME) Usb().Gone(v->dbcv_unitmask);
+        if (w == DBT_DEVICEARRIVAL && v && v->dbcv_devicetype == DBT_DEVTYP_VOLUME) Usb().Arrived(v->dbcv_unitmask);
+        UiOnce(800, [] { EjectSync(); }); return TRUE;
+    }
     if (m == WM_COPYDATA) {
         auto* cds = (COPYDATASTRUCT*)l;
         if (cds->dwData == 1) return HandleNotify((const BYTE*)cds->lpData, cds->cbData);
@@ -117,46 +122,76 @@ void EjectNote(wchar_t glyph, const ws& text, RECT at, float scale, unsigned ms,
     std::vector<MenuItem> lines{{text, glyph}}; if (!more.empty()) lines.push_back({more, 0});
     MenuShow(lines, at, true, scale, ms);
 }
-void EjectMenu() {
-    if (!g_ov || !g_ov->hwnd) return; RECT at = g_ov->anchor; float sc = g_ov->scale; std::vector<MenuItem> items;
-    for (auto& d : UsbDrives()) {
+// The eject menu that is up, so it can be shown again in place when a card turns out to be gone. Its lines hold the token: replaced lines, no token.
+std::weak_ptr<int> g_ejectShown; ws g_ejectLetters; RECT g_ejectAt{}; float g_ejectScale = 1;
+ws EjectLetters() { ws all; for (auto& d : Usb().Get()) all += d.letters + L";"; return all; }
+void EjectList(RECT at, float sc) {
+    std::vector<MenuItem> items; auto shown = std::make_shared<int>(); g_ejectShown = shown; g_ejectLetters = EjectLetters(); g_ejectAt = at; g_ejectScale = sc;
+    for (auto& d : Usb().Get()) {
         if (!items.empty()) items.push_back({L"", 0, nullptr, true});
         items.push_back({d.name + L" (" + d.letters + L")", 0xE88E, nullptr, false, true});
         if (!d.model.empty()) items.push_back({d.model, 0, nullptr, false, true});
         if (d.total) items.push_back({Fmt(L"%.0f GB free of %.0f GB", d.free / 1073741824.0, d.total / 1073741824.0), 0, nullptr, false, true});
-        items.push_back({L"Eject", 0xF847, [d, at, sc] {
+        items.push_back({L"Eject", 0xF847, [d, at, sc, shown] {
             ws drive = d.name + L" (" + d.letters + L")";
             EjectNote(0xE88E, L"Ejecting " + drive + L"\u2026", at, sc, 30000);
-            std::thread([d, drive, at, sc] { ws who; bool ok = UsbEject(d.device, who); UiOnce(0, [drive, at, sc, ok, who] {
+            std::thread([d, drive, at, sc] {
+                ws who; bool ok;
+                if (d.slot) {   // a card: the reader stays on for the next one. The bar's own watch on it lets go first
+                    ws letters; DWORD mask = 0; for (wchar_t c : d.letters) if (iswalpha(c)) { letters += c; mask |= 1u << (towupper(c) - L'A'); }
+                    FreshWatch(mask, false); ok = CardEject(letters);
+                    if (ok) Usb().Ejected(mask); else FreshWatch(mask, true);
+                } else ok = UsbEject(d.device, who);
+                UiOnce(0, [drive, at, sc, ok, who] {
                 if (ok) EjectNote(0xE73E, L"Safe to remove " + drive, at, sc, 6000);
                 else EjectNote(0xE7BA, L"Couldn't eject " + drive, at, sc, 8000, who.empty() ? ws(L"It's still busy. Try again.") : L"In use by " + who);
             }); }).detach();
         }});
     }
-    OverflowClose(); if (!items.empty()) MenuShow(items, at, true, sc);
+    if (items.empty()) MenuClose(); else MenuShow(items, at, true, sc);
+}
+void EjectMenu() {
+    if (!g_ov || !g_ov->hwnd) return; RECT at = g_ov->anchor; float sc = g_ov->scale;
+    OverflowClose(); EjectList(at, sc); Usb().Refresh();   // shown as known now, looked at again meanwhile: the menu never waits
 }
 // The icon is there exactly while a USB drive is.
-void EjectSync() {
-    bool want = !UsbDrives().empty(); auto it = std::find_if(g_icons.begin(), g_icons.end(), [](auto& i) { return i->eject; });
+void EjectShow() {
+    if (!g_ejectShown.expired() && MenuOpen() && EjectLetters() != g_ejectLetters) EjectList(g_ejectAt, g_ejectScale);
+    bool want = !Usb().Get().empty(); auto it = std::find_if(g_icons.begin(), g_icons.end(), [](auto& i) { return i->eject; });
     if (want == (it != g_icons.end())) return;
     if (want) { auto ic = std::make_shared<TrayIcon>(); ic->eject = true; ic->hwnd = g_wnd; ic->tip = L"Safely remove a USB drive"; g_icons.push_back(ic); } else g_icons.erase(it);
     Log(L"eject icon %s", want ? L"shown" : L"gone"); QueueChanged();
+}
+void EjectSync() {
+    static bool wired = (Usb().changed = [] { UiPost([] { EjectShow(); }); }, true); (void)wired;   // once, before any worker exists
+    Usb().Refresh();
 }
 void OverflowClose() { if (!g_ov || !g_ov->hwnd) return; if (g_ov->poll) { UiKillTimer(g_ov->poll); g_ov->poll = 0; } g_ov->CancelInput(); TipHide(); ShowWindow(g_ov->hwnd, SW_HIDE); }
 View* TrayCell(View* parent, const std::shared_ptr<TrayIcon>& ic, float w) {
     auto* c = MkBox(parent); c->fw = w; c->fh = 40; c->radius = 4; c->hit = true; c->bgHover = SolidB(K::White, 0x22); if (!EqI(FileNameOf(ic->exe), L"DeskMode.exe")) c->tip = ic->tip; c->va = Al::Center; c->ha = Al::Start;   // DeskMode's status line is too long to be useful as a tooltip
     auto* p = c->Add(new Pic()); p->fw = p->fh = 16; p->ha = p->va = Al::Center; p->img = ic->img;
     if (!ic->img) { auto* g = MkGlyph(c, ic->eject ? 0xE88E : 0xE713, 14); g->ha = g->va = Al::Center; }
-    std::weak_ptr<TrayIcon> wk = ic; auto last = std::make_shared<uint64_t>(0);
-    c->onClick = [wk, last] {
-        auto i = wk.lock(); if (!i) return; uint64_t t = Now(); bool dbl = *last && t - *last < GetDoubleClickTime(); *last = dbl ? 0 : t;
+    // The cell is bound to the icon's key, not the object: an app can remove and re-add an icon before the refresh, and the cell is then kept (updated in place).
+    auto find = [key = ic->Key()] { for (auto& i : g_icons) if (i->Key() == key) return i; return std::shared_ptr<TrayIcon>(); }; auto last = std::make_shared<uint64_t>(0);
+    c->onClick = [find, last] {
+        auto i = find(); if (!i) return; uint64_t t = Now(); bool dbl = *last && t - *last < GetDoubleClickTime(); *last = dbl ? 0 : t;
         Mouse(*i, true, true); Mouse(*i, true, false); if (dbl) { Mouse(*i, true, true, true); Mouse(*i, true, false); } OverflowClose();
     };
-    auto rc = [wk] { auto i = wk.lock(); if (!i) return; g_ovGrace = Now() + 15000; Mouse(*i, false, true); Mouse(*i, false, false); };   // the popup stays: it is the app's menu you are after, and the popup closes itself once that menu is gone
+    auto rc = [find] { auto i = find(); if (!i) return; g_ovGrace = Now() + 15000; Mouse(*i, false, true); Mouse(*i, false, false); };   // the popup stays: it is the app's menu you are after, and the popup closes itself once that menu is gone
     c->onRight = rc; c->onLong = rc;
     if (ic->eject) c->onClick = c->onRight = c->onLong = [] { EjectMenu(); };
     return c;
 }
+}
+
+// An icon removed and added again before the refresh keeps its key and its cell: a click on that cell must reach the new icon.
+bool TrayClickSelfTest(ws& detail) {
+    HWND h = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, g_inst, nullptr);
+    auto add = [&] { auto ic = std::make_shared<TrayIcon>(); ic->hwnd = h; ic->id = 7; ic->callback = WM_APP + 1; g_icons.push_back(ic); return ic; };
+    View box; View* c = TrayCell(&box, add(), 32);
+    g_icons.pop_back(); add();   // NIM_DELETE + NIM_ADD within the 60 ms before the refresh
+    c->onClick(); MSG m; int n = 0; while (PeekMessageW(&m, h, WM_APP + 1, WM_APP + 1, PM_REMOVE)) n++;
+    g_icons.pop_back(); DestroyWindow(h); detail = Fmt(L"%d messages", n); return n > 0;
 }
 
 void TrayStart() {
@@ -167,13 +202,14 @@ void TrayStart() {
     SetLayeredWindowAttributes(g_wnd, 0, 0, LWA_ALPHA);
     HWND notify = MakeChild(L"TrayNotifyWnd", g_wnd, L""), pager = MakeChild(L"SysPager", notify, L""); MakeChild(L"ToolbarWindow32", pager, L"Notification Area");   // children some apps look for
     ShowWindow(g_wnd, SW_SHOWNOACTIVATE); RegisterShellHookWindow(g_wnd); TrayKeepOnTop();
+    TaskProgressAttach(g_wnd);   // before the broadcast: apps ask where to report progress when they set their taskbar link up
     SendNotifyMessageW(HWND_BROADCAST, g_wmTaskbarCreated, 0, 0);    // ask every running app to register its icon with us
     UiTimer(3000, [] { if (std::erase_if(g_icons, [](auto& i) { return !IsWindow(i->hwnd); })) TrayRefresh(); TrayKeepOnTop(); });   // rebuilding every 3 s flickered the tray and closed the overflow popup
     Log(L"Tray: taking over Shell_TrayWnd");
     UiOnce(1500, [] { EjectSync(); });
 }
 void TrayStop() {
-    if (!g_wnd) return; DestroyWindow(g_wnd); g_wnd = nullptr;
+    if (!g_wnd) return; TaskProgressAttach(nullptr); DestroyWindow(g_wnd); g_wnd = nullptr;
     SendNotifyMessageW(HWND_BROADCAST, g_wmTaskbarCreated, 0, 0);    // Windows' own tray is the first Shell_TrayWnd again: apps re-register
 }
 void TrayKeepOnTop() { if (g_wnd && FindWindowW(L"Shell_TrayWnd", nullptr) != g_wnd) SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
@@ -190,6 +226,7 @@ void TrayRefresh() {
         std::vector<std::shared_ptr<TrayIcon>> mine; bool any = false;
         for (auto& ic : g_icons) { if (ic->hidden) continue; if (IsPromoted(*ic)) mine.push_back(ic); else any = true; }
         std::vector<ws> keys; std::vector<bool> has; for (auto& ic : mine) { keys.push_back(ic->Key()); has.push_back((bool)ic->img); }
+        bar->overflowBtn->onClick = [bar] { TrayToggleOverflow(bar); };   // Set on every pass, not only after a rebuild: with no pinned icons no rebuild happens and the arrow did nothing
         auto& prev = barKeys[bar];
         if (prev.first == keys && prev.second == has && bar->trayBox->kids.size() == mine.size()) {
             bool ok = true; for (size_t i = 0; i < mine.size(); i++) if (bar->trayBox->kids[i]->kids.empty()) ok = false;
@@ -201,7 +238,6 @@ void TrayRefresh() {
         if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) { static bool again = false; if (!again) { again = true; UiOnce(300, [] { again = false; TrayRefresh(); }); } continue; }   // not under a press: the cell being pressed would be deleted
         bar->trayBox->Clear(); for (auto& ic : mine) TrayCell(bar->trayBox, ic, 32);
         bar->overflowBtn->Show(any); bar->Relayout(); prev = {keys, has};
-        bar->overflowBtn->onClick = [bar] { TrayToggleOverflow(bar); };
     }
     // The overflow popup, if it is open, follows too (it used to keep the icons it opened with: one that had gone stayed clickable, a new one did not appear).
     if (!g_ov || !g_ov->hwnd || !IsWindowVisible(g_ov->hwnd)) return;

@@ -11,24 +11,32 @@ namespace DeskTune;
 /// The DeskTune window. You tick as many switches as you like (nothing happens yet, and nothing else locks), see what that would free, then press
 /// Apply once. A switch that is on means "this is turned off to save resources". Every change goes through Log, so it can be undone.
 /// Built for touch too: whole-row tap targets, 44 px buttons, finger-drag scrolling.
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     private sealed record RowUi(Tweak T, CheckBox Sw, Border Card, Border Edge, bool Locked);
 
     private readonly StackPanel _list = new();
     private readonly WrapPanel _chips = new();
     /// Section order: the short, high-value ones first; the long startup list last so it doesn't make DeskTune look like a startup manager.
-    private static readonly string[] Order = { "Windows extras", "Ads and suggestions", "Background services", "Preinstalled apps", "Starts with Windows" };
-    private static readonly Dictionary<string, string> Icons = new() { ["Windows extras"] = "", ["Ads and suggestions"] = "", ["Background services"] = "", ["Preinstalled apps"] = "", ["Starts with Windows"] = "" };
+    private static readonly string[] Order = { "Windows extras", "Ads and suggestions", "Background services", "Preinstalled apps", Catalogue.StarterCategory, "Starts with Windows" };
+    private static readonly Dictionary<string, string> Icons = new() { ["Windows extras"] = "", ["Ads and suggestions"] = "", ["Background services"] = "", ["Preinstalled apps"] = "", [Catalogue.StarterCategory] = "\uE916", ["Starts with Windows"] = "" };
     private readonly TextBlock _memText = new(), _offText = new(), _freeText = new(), _status = new(), _applyText = new();
     private readonly TapText _undoLink = new();   // a link the keyboard and screen readers can follow (A11y.cs)
     private readonly Border _memFill = new() { Height = 8, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Border _memTrack = new() { Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 10, 0, 0) };
-    private readonly TapBorder _applyBtn = new(), _clearBtn = new();
+    private readonly TapBorder _applyBtn = new(), _clearBtn = new(), _redoBtn = new();
+    /// The notice above the bottom bar: switches that are on again, and the button that switches them off again.
+    private readonly Border _back = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock _backText = new(), _redoText = new();
+    private List<Tweak> _redo = new();
     private readonly List<RowUi> _rows = new();
     private List<Tweak> _tweaks = new();
     private Dictionary<string, long> _mb = new();
     private bool _busy, _appsScanned, _compact;
+    /// Changes are being made right now (not just a scan): closing, updating and restarting as administrator wait for it.
+    private volatile bool _working;
+    private bool _closeAfter;
+    internal bool Working => _working;
     /// "Put everything back" asked for while the first look at the PC was still running (DeskBar's Desk settings start DeskTune with --undoall): done right after it.
     private bool _scanning, _undoAllWaiting;
     private TextBlock _sub = null!;
@@ -57,8 +65,11 @@ public sealed class MainWindow : Window
             }
         };
 
+        Updater.Hold = () => _working;
+        Closing += (_, e) => { if (!_working) return; e.Cancel = true; _closeAfter = true; _status.Text = "Finishing your changes, then DeskTune closes…"; };
+
         var root = new Grid(); Content = root;
-        foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) root.RowDefinitions.Add(new RowDefinition { Height = h });
+        foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) root.RowDefinitions.Add(new RowDefinition { Height = h });
 
         // ---- top: title, three stat cards, presets, section chips. It scrolls away with the list (on a short screen it used to take most of the window), the bar below stays put
         var top = new StackPanel { Margin = new Thickness(0, 22, 0, 6) };
@@ -80,7 +91,8 @@ public sealed class MainWindow : Window
         var presets = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         presets.Children.Add(Pill("", "Select Safe", "Ads, suggestions and nags only. Nothing you use stops working.", () => SelectPreset("safe")));
         presets.Children.Add(Pill("", "Select Recommended", "Safe, plus background extras, telemetry services and junk apps. Startup apps stay your choice.", () => SelectPreset("recommended")));
-        if (!Elevation.IsAdmin) presets.Children.Add(Pill("", "Unlock services (administrator)", "Services and machine-wide settings need administrator rights.", () => { if (Elevation.RestartAsAdmin()) Close(); }));
+        if (!Elevation.IsAdmin && Elevation.CanElevate) presets.Children.Add(Pill("", "Unlock services (administrator)", "Services and machine-wide settings need administrator rights.", UnlockServices));
+        presets.Children.Add(Pill("", "Free up disk space", "Temporary files, update leftovers and caches. Nothing is deleted until you confirm.", OpenCleanup));
         presets.Children.Add(Pill("", "Rescan", "Look at the PC again and re-measure memory.", () => { _appsScanned = false; Scan(); }));
         top.Children.Add(presets);
         _chips.Margin = new Thickness(0, 8, 0, 0); top.Children.Add(_chips);
@@ -92,8 +104,22 @@ public sealed class MainWindow : Window
         Wheel.Attach(scroll);
         Grid.SetRow(scroll, 1); root.Children.Add(scroll);
 
+        // ---- turned back on: sits under the list, so appearing moves nothing you are reading
+        {
+            var dock = new DockPanel();
+            _redoText.FontSize = 14; _redoText.FontWeight = FontWeights.SemiBold; _redoText.VerticalAlignment = VerticalAlignment.Center; _redoText.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
+            _redoBtn.MinHeight = 44; _redoBtn.CornerRadius = new CornerRadius(22); _redoBtn.Padding = new Thickness(20, 0, 20, 0); _redoBtn.Margin = new Thickness(14, 0, 0, 0); _redoBtn.Cursor = Cursors.Hand; _redoBtn.VerticalAlignment = VerticalAlignment.Center; _redoBtn.Child = _redoText;
+            _redoBtn.SetResourceReference(Border.BackgroundProperty, "Accent");
+            _redoBtn.MouseLeftButtonUp += (_, _) => Redo(); A11y.Button(_redoBtn, null, Redo);
+            DockPanel.SetDock(_redoBtn, Dock.Right); dock.Children.Add(_redoBtn);
+            _backText.FontSize = 13; _backText.TextWrapping = TextWrapping.Wrap; _backText.VerticalAlignment = VerticalAlignment.Center; _backText.SetResourceReference(TextBlock.ForegroundProperty, "Fg"); dock.Children.Add(_backText);
+            _back.Child = dock; _back.Padding = new Thickness(28, 10, 28, 10); _back.BorderThickness = new Thickness(0, 1, 0, 0);
+            _back.SetResourceReference(Border.BackgroundProperty, "Select"); _back.SetResourceReference(Border.BorderBrushProperty, "SelectLine");
+            Grid.SetRow(_back, 2); root.Children.Add(_back);
+        }
+
         // ---- bottom: status on the left, Clear and Apply on the right (Apply wakes up when something is ticked)
-        var foot = new Border { Padding = new Thickness(28, 10, 28, 12), BorderThickness = new Thickness(0, 1, 0, 0) }; Grid.SetRow(foot, 2);
+        var foot = new Border { Padding = new Thickness(28, 10, 28, 12), BorderThickness = new Thickness(0, 1, 0, 0) }; Grid.SetRow(foot, 3);
         foot.SetResourceReference(Border.BackgroundProperty, "BarBg"); foot.SetResourceReference(Border.BorderBrushProperty, "BarLine");
         var fg = new Grid(); fg.ColumnDefinitions.Add(new ColumnDefinition()); fg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); fg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); fg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -145,18 +171,24 @@ public sealed class MainWindow : Window
                 UpdateBar();
                 if (_appsScanned) return;
                 _appsScanned = true;
-                Task.Run(() => { AppxOp.Scan(); return Catalogue.Build(); }).ContinueWith(r2 => Dispatcher.Invoke(() =>
+                void Fill(Task<List<Tweak>> r2) => Dispatcher.Invoke(() =>
                 {
                     if (r2.Exception != null || _busy) return;
                     _tweaks = r2.Result; Draw(); UpdateBar();
                     if (after == null && Chosen().Count == 0) _status.Text = $"Found {_tweaks.Count} things you can switch off.";
-                }));
+                });
+                bool had = Catalogue.HasRecall;
+                var recall = Task.Run(Catalogue.ScanRecall);   // 4-10 s on a PC with an NPU, so the app list doesn't wait for it
+                var apps = Task.Run(() => { AppxOp.Scan(); return Catalogue.Build(); });
+                apps.ContinueWith(Fill);
+                Task.WhenAll(apps, recall).ContinueWith(_ => { if (Catalogue.HasRecall != had) Task.Run(Catalogue.Build).ContinueWith(Fill); });   // Recall's rows: only when the answer differs from last time
             }));
     }
 
     private void Draw()
     {
         _list.Children.Clear(); _chips.Children.Clear(); _rows.Clear();
+        _cost = SignInCost.Latest(_tweaks);
         UpdateMemory();
         _offText.Text = $"{_tweaks.Count(t => t.IsApplied)} of {_tweaks.Count}"; Summarise();
         foreach (var group in _tweaks.GroupBy(t => t.Category).OrderBy(g => Array.IndexOf(Order, g.Key) is var i && i < 0 ? 99 : i))
@@ -170,18 +202,55 @@ public sealed class MainWindow : Window
             title.Children.Add(Glyph(Icons.GetValueOrDefault(group.Key, ""), "Accent", 18)); var tt = Text(group.Key, 18, "Fg", FontWeights.SemiBold); tt.Margin = new Thickness(10, 0, 10, 0); title.Children.Add(tt);
             var cnt = Text($"{off} of {items.Count} off", 12, "FgFaint"); cnt.VerticalAlignment = VerticalAlignment.Center; title.Children.Add(cnt);
             head.Children.Add(title);
-            var all = Link("Select all"); Grid.SetColumn(all, 1); var sect = items; all.MouseLeftButtonUp += (_, _) => SelectMany(sect.Where(x => !x.IsApplied)); A11y.Button(all, "Select all in " + group.Key, () => SelectMany(sect.Where(x => !x.IsApplied))); head.Children.Add(all);
+            if (group.Key != Catalogue.StarterCategory)   // unknown programs are picked one at a time
+            {
+                var all = Link("Select all"); Grid.SetColumn(all, 1); var sect = items; all.MouseLeftButtonUp += (_, _) => SelectMany(sect.Where(x => !x.IsApplied)); A11y.Button(all, "Select all in " + group.Key, () => SelectMany(sect.Where(x => !x.IsApplied))); head.Children.Add(all);
+            }
             _list.Children.Add(head);
             if (group.Key == "Starts with Windows") { var n = Text("The biggest win on most PCs. Memory shown is what the program uses right now; it frees up after the next restart.", 12, "FgFaint"); n.Margin = new Thickness(0, -4, 0, 10); n.TextWrapping = TextWrapping.Wrap; _list.Children.Add(n); }
-            foreach (var t in items) _list.Children.Add(Row(t));
+            if (group.Key == "Starts with Windows") { var c = Text(SignInCost.About(_cost), 12, "FgFaint"); c.Margin = new Thickness(0, -4, 0, 10); c.TextWrapping = TextWrapping.Wrap; _list.Children.Add(c); }
+            if (group.Key == Catalogue.StarterCategory) { var n = Text("Other apps' services and scheduled tasks. Windows, drivers and security software are left out. Turn one off only if you know the app.", 12, "FgFaint"); n.Margin = new Thickness(0, -4, 0, 10); n.TextWrapping = TextWrapping.Wrap; _list.Children.Add(n); }
+            foreach (var t in items)
+            {
+                _list.Children.Add(Row(t));
+                if (Log.Touched(t.Id) && !t.IsApplied && !(t.Admin && !Elevation.IsAdmin)) _list.Children.Add(PutBackLink(t));
+            }
 
             var chip = new TapBorder { CornerRadius = new CornerRadius(16), Padding = new Thickness(14, 8, 14, 9), Margin = new Thickness(0, 0, 8, 8), Cursor = Cursors.Hand, BorderThickness = new Thickness(1), Child = Text($"{group.Key}  {off}/{items.Count}", 12, "Fg"), ToolTip = "Jump to " + group.Key };
             chip.SetResourceReference(Border.BackgroundProperty, "Card"); chip.SetResourceReference(Border.BorderBrushProperty, "CardLine");
             chip.MouseLeftButtonUp += (_, _) => head.BringIntoView(new Rect(0, 0, 1, 520)); A11y.Button(chip, $"{group.Key}, {off} of {items.Count} off", () => head.BringIntoView(new Rect(0, 0, 1, 520)), "Jump to " + group.Key);
             _chips.Children.Add(chip);
         }
+        ShowReverted();
         _undoLink.Text = Log.Count == 0 ? "" : $"Undo all {Log.Count} change{(Log.Count == 1 ? "" : "s")} DeskTune made";
     }
+
+    /// Says which switches are on again. Ones that need administrator rights wait until they are unlocked.
+    private void ShowReverted()
+    {
+        var back = _tweaks.Where(Log.Reverted).ToList();
+        _back.Visibility = back.Count == 0 || _clean != null ? Visibility.Collapsed : Visibility.Visible;   // not under the Free up disk space page
+        _redo = back.Where(t => Elevation.IsAdmin || !t.Ops.Any(o => o.Admin && !o.IsApplied)).ToList();
+        if (back.Count == 0) return;
+        int locked = back.Count - _redo.Count;
+        _backText.Text = Watch.Summary(back.Select(t => t.Title).ToList())
+            + (locked > 0 && _redo.Count > 0 ? $" {locked} of them need{(locked == 1 ? "s" : "")} administrator rights." : "");
+        _redoText.Text = _redo.Count > 0 ? "Switch off again" : "Unlock to switch off again";
+        _redoBtn.Visibility = _redo.Count > 0 || Elevation.CanElevate ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Redo()
+    {
+        if (_busy) return;
+        if (_redo.Count == 0) { UnlockServices(); return; }
+        // an app that is back may be one you reinstalled on purpose, with new things saved in it: removing it again is asked first
+        var apps = string.Join(", ", _redo.Where(t => t.Ops.Any(o => o is AppxOp && !o.IsApplied)).Select(t => t.Title));
+        if (apps.Length > 0 && MessageBox.Show(this, $"{apps}: this also deletes what the app has saved since it came back. Go on?", "DeskTune", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        foreach (var t in _redo) _wanted.Remove(t.Id);
+        Change(_redo, new(), keepTicks: true);   // what you had ticked and not applied stays ticked
+    }
+
+    private SignInCost.Measured? _cost;
 
     private Border Row(Tweak t)
     {
@@ -194,7 +263,9 @@ public sealed class MainWindow : Window
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(text, 1);
         var title = Text(t.Title, 15, "Fg"); title.TextWrapping = TextWrapping.Wrap; text.Children.Add(title);
         var lose = Text("You lose: " + t.Lose, 12.5, "FgDim"); lose.TextWrapping = TextWrapping.Wrap; lose.Margin = new Thickness(0, 3, 0, 0); text.Children.Add(lose);
-        if (locked) { var why = Text(needsAdmin ? "Needs administrator rights: use \"Unlock services\" at the top." : "Already off, changed outside DeskTune, so DeskTune can't undo it.", 11.5, "FgFaint"); why.Margin = new Thickness(0, 3, 0, 0); text.Children.Add(why); }
+        if (NewStartup.Starts(t)) { var cost = Text(SignInCost.Line(_cost, t), 12.5, "FgDim"); cost.TextWrapping = TextWrapping.Wrap; cost.Margin = new Thickness(0, 3, 0, 0); text.Children.Add(cost); }
+        string whyLocked = !needsAdmin ? "Already off, changed outside DeskTune, so DeskTune can't undo it." : Elevation.CanElevate ? "Needs administrator rights: use \"Unlock services\" at the top." : "Needs an administrator account: this one can't unlock it.";
+        if (locked) { var why = Text(whyLocked, 11.5, "FgFaint"); why.Margin = new Thickness(0, 3, 0, 0); text.Children.Add(why); }
         g.Children.Add(text);
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) }; Grid.SetColumn(right, 2);
         long mb = t.MemoryMB(_mb);
@@ -217,6 +288,22 @@ public sealed class MainWindow : Window
             card.MouseLeave += (_, _) => Paint(ui);
         }
         return card;
+    }
+
+    /// DeskTune changed this but it isn't (fully) off: a step failed, or Windows or an app turned part of it back on. The switch shows it as on,
+    /// so without this only "Undo all" could put the rest back.
+    private UIElement PutBackLink(Tweak t)
+    {
+        var link = Link(Log.Reverted(t) ? "Turned back on since you switched it off. Leave it on (forget this change)" : "DeskTune changed this, but it isn't fully off. Put it back"); link.Margin = new Thickness(88, -8, 0, 4); link.HorizontalAlignment = HorizontalAlignment.Left;
+        void PutBack() { if (!_busy) Work("Putting it back…", () => { try { Log.Undo(t.Id); return $"Put back: {t.Title}."; } catch (Exception ex) { return $"Couldn't put back {t.Title} ({ex.Message})."; } }); }
+        link.MouseLeftButtonUp += (_, _) => PutBack(); A11y.Button(link, link.Text + ": " + t.Title, PutBack);
+        return link;
+    }
+
+    internal void UnlockServices()
+    {
+        if (_working) { _status.Text = "Wait for the changes to finish first."; Activate(); return; }
+        if (Elevation.RestartAsAdmin()) Close();
     }
 
     private static bool Pending(RowUi r) => (r.Sw.IsChecked == true) != r.T.IsApplied;
@@ -279,16 +366,22 @@ public sealed class MainWindow : Window
     {
         var c = Chosen(); if (c.Count == 0 || _busy) return;
         var turnOff = c.Where(r => r.Sw.IsChecked == true).Select(r => r.T).ToList(); var putBack = c.Where(r => r.Sw.IsChecked != true).Select(r => r.T).ToList();
-        Work($"Applying {c.Count} change{(c.Count == 1 ? "" : "s")}…", () =>
+        Change(turnOff, putBack);
+    }
+
+    private void Change(List<Tweak> turnOff, List<Tweak> putBack, bool keepTicks = false)
+    {
+        int count = turnOff.Count + putBack.Count;
+        Work($"Applying {count} change{(count == 1 ? "" : "s")}…", () =>
         {
             string rp = turnOff.Any(t => t.Admin) ? Elevation.EnsureRestorePoint() : "";
             var failed = new List<string>(); int done = 0; double before = UsedGb();
             foreach (var t in turnOff) try { Log.Apply(t); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({ex.Message})"); }
             foreach (var t in putBack) try { Log.Undo(t.Id); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({ex.Message})"); }
-            System.Threading.Thread.Sleep(2500); double after = UsedGb(), freed = before - after;   // stopped services and closed apps let go within a couple of seconds
+            if (!_closeAfter) System.Threading.Thread.Sleep(2500); double after = UsedGb(), freed = before - after;   // stopped services and closed apps let go within a couple of seconds
             string mem = $" Memory in use: {before:N1} GB before, {after:N1} GB now" + (freed >= 0.05 ? $" ({freed * 1024:N0} MB freed so far)." : " (no change yet).");
             return $"Done: {done} change{(done == 1 ? "" : "s")}." + mem + (failed.Count > 0 ? " Couldn't: " + string.Join("; ", failed) + "." : "") + " " + rp + " Startup and service changes fully take effect after a restart.";
-        });
+        }, keepTicks);
     }
 
     internal SettingsWindow? Settings;
@@ -302,19 +395,23 @@ public sealed class MainWindow : Window
         Work("Putting everything back…", () =>
         {
             var failed = Log.UndoAll();
-            if (failed.Count == 0) return "Everything DeskTune changed is back as it was. Removed apps open in the Microsoft Store to reinstall.";
-            return "Put back everything it could. Couldn't: " + string.Join("; ", failed) + "." + (Elevation.IsAdmin ? "" : " Some changes need administrator rights: use \"Unlock services\" at the top, then Undo all again.");
+            if (failed.Count == 0) return "Everything DeskTune changed is back as it was.";
+            return "Put back everything it could. Couldn't: " + string.Join("; ", failed) + "." + (Elevation.IsAdmin || !Elevation.CanElevate ? "" : " Some changes need administrator rights: use \"Unlock services\" at the top, then Undo all again.");
         });
     }
 
     /// Runs changes off the UI thread (services and app removal can take seconds), then rescans so every switch shows the truth.
     /// The list stays readable the whole time; only Apply is held until it finishes.
-    private void Work(string doing, Func<string> job)
+    private void Work(string doing, Func<string> job, bool keepTicks = false)
     {
-        _busy = true; _status.Text = doing; UpdateBar();
+        _busy = true; _working = true; _status.Text = doing; UpdateBar();
+        AppxOp.StorePages.Clear();
         Task.Run(job).ContinueWith(r => Dispatcher.Invoke(() =>
         {
-            _busy = false; _wanted.Clear();   // applied (or failed and shown): the switches now show the real state again
+            _working = false;
+            if (_closeAfter) { AppxOp.StorePages.Clear(); Close(); return; }
+            AppxOp.OpenStorePage();
+            _busy = false; if (!keepTicks) _wanted.Clear();   // applied (or failed and shown): the switches now show the real state again
             Scan(r.Exception != null ? "Something went wrong: " + r.Exception.InnerException?.Message : r.Result);
         }));
     }

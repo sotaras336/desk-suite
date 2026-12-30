@@ -144,6 +144,11 @@ struct Glyph : View {
     void Set(wchar_t c) { if (c != ch) { ch = c; Invalidate(); } }
     Sz MeasureContent(Sz) override { return {size, size}; } void PaintContent(Gfx& g) override;
 };
+struct BattGlyph : Glyph {   // the battery, with a small plug cut into its corner when it is on the charger but not charging
+    using Glyph::Glyph; bool plug = false;
+    void SetPlug(bool p) { if (p != plug) { plug = p; Invalidate(); } }
+    void PaintContent(Gfx& g) override;
+};
 struct Pic : View {
     ImgP img; std::function<ImgP(int px)> provider; float opacityImg = 1;
     Sz MeasureContent(Sz) override { return {0, 0}; } void PaintContent(Gfx& g) override;
@@ -204,6 +209,7 @@ void Anim(View* v, float* p, float to, int ms, Ease e = Ease::CubicOut, int dela
 void AnimFn(Wnd* w, int ms, Ease e, std::function<void(float)> fn, std::function<void()> done = {});
 void AnimCancel(void* owner);
 bool AnimActive(void* owner);
+void AnimEvery(void* owner, std::function<void()> fn);   // fn once per screen refresh until AnimCancel(owner); it repaints what it changed itself
 
 // ---------- window ----------
 struct Wnd {
@@ -229,6 +235,8 @@ struct Wnd {
     void Invalidate() { if (hwnd) InvalidateRect(hwnd, nullptr, FALSE); }
     void Relayout() { needLayout = true; Invalidate(); }
     void Layout(); void PaintNow();
+    bool retain = false;                    // keep the last frame, so PaintPart can redraw one view of it (set before the first paint)
+    bool PaintPart(View* v);                // v alone over the window's background (no ancestor of v may have one); false = paint it all instead
     void UpdateScale();
     View* HitTest(float x, float y); View* HitIn(View* v, float x, float y);
     void SetFocus(View* v); void SetHover(View* h); void Forget(View* v);
@@ -260,10 +268,12 @@ extern void (*g_onOpenSettings)(int);   // set by the taskbar: another Desk app 
 void TipHide();
 struct MenuItem {
     ws text; wchar_t glyph = 0; std::function<void()> fn; bool sep = false, disabled = false, checked = false;
+    ws hint; bool file = false, head = false;   // file: cut in the middle, dim icon, and the menu stays narrow; hint: dim text at its end; head: a small quiet heading
 };
 // Pops a menu next to a screen rect (above it if there's room and above=true). Closes on click away, Esc or when the mouse leaves for ~0.6 s.
 // holdMs: a message rather than a menu, it stays that long wherever the mouse is.
 void MenuShow(std::vector<MenuItem> items, RECT anchorPx, bool above, float scale, unsigned holdMs = 0);
+ws CutMiddle(const ws& s, const Font& f, float maxW);   // shortened in the middle to fit, so the end (a file's extension) stays
 void MenuClose();
 bool MenuOpen();
 Wnd* MenuWindow();                         // the menu's window while one exists (for the keyboard and screen readers), else nullptr

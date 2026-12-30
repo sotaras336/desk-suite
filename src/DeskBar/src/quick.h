@@ -15,6 +15,7 @@ struct QuickPanel : Flyout {
     // main page
     void Refresh();
     void BuildBrightness();
+    void MoreRead(); void MoreShow();   // the VPN and Focus tiles
     struct Impl; Impl* d = nullptr;
 };
 View* PageHeader(View* parent, const ws& title, std::function<void()> back, Toggle** toggle = nullptr);
@@ -24,6 +25,9 @@ View* MakeBtPage(QuickPanel* q);
 View* MakeSoundPage(QuickPanel* q);
 View* MakeThemePage(QuickPanel* q, bool deskMode = false);   // deskMode: DeskMode's own colour
 View* MakeDisplayPage(QuickPanel* q);
+View* MakeProjectPage(QuickPanel* q); View* MakeVpnPage(QuickPanel* q); View* MakeFocusPage(QuickPanel* q);   // quickmore.cpp
+void QuickMoreTick(View* page);                        // an open VPN, Focus or Project page follows Windows
+void DeskModePageTick(View* page);                     // the open DeskMode page follows the charger and monitors
 View* MakeDeskModeSettings(QuickPanel* q);
 View* MakeDeskModeRates(QuickPanel* q);
 void MirrorSet(const ws& deviceId, bool on);          // "Also play" (mirror.cpp)

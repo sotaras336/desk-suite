@@ -98,6 +98,7 @@ public partial class MainWindow
         until(() => PeerList.Items.Count == 2 && List.Items.Count == 1, 5000);
         check("split view: a file moved across shows up on the other side and leaves this one", PeerList.Items.Count == 2 && List.Items.Count == 1 && !File.Exists(moving), $"peer {PeerList.Items.Count}, this side {List.Items.Count}");
 
+        until(() => !Jobs.Busy && !left.Loading && !right.Loading, 8000); pump(100);   // the move reloads both sides when it reports back; late, that landed on top of the selection made next
         var landed = right.Entries?.FirstOrDefault(x => x.Name == "move me.txt");
         if (landed != null) { PeerList.SelectedItems.Clear(); PeerList.SelectedItems.Add(landed); }
         WorkOnPeer(); pump(150);

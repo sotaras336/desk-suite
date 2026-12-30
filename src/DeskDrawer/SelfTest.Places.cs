@@ -32,6 +32,42 @@ public static partial class SelfTest
             }
             finally { cu.DeleteSubKeyTree(root, false); }
         }
+        {   // apps that ask for "open" or "explore" by name (a test root again)
+            string root = @"Software\ddtest-" + Guid.NewGuid().ToString("N")[..6], exe = @"C:\x\DeskDrawer.exe";
+            var cu = Microsoft.Win32.Registry.CurrentUser;
+            try
+            {
+                using (var k = cu.CreateSubKey($@"{root}\Drive\shell\open\command")) k.SetValue("", "other.exe");   // someone else's: must survive
+                DefaultApp.Verbs(true, exe, root);
+                string Cmd(string c) { using var k = cu.OpenSubKey($@"{root}\{c}\command"); return k?.GetValue("") as string ?? ""; }
+                string want = "\"" + exe + "\" \"%1\"";
+                bool onOk = Cmd(@"Directory\shell\open") == want && Cmd(@"Directory\shell\explore") == want && Cmd(@"Drive\shell\explore") == want && Cmd(@"Drive\shell\open") == "other.exe";
+                DefaultApp.Verbs(false, exe, root);
+                check("folder verbs: open and explore go to DeskDrawer, off removes only DeskDrawer's", onOk && Cmd(@"Directory\shell\open") == "" && Cmd(@"Directory\shell\explore") == "" && Cmd(@"Drive\shell\explore") == "" && Cmd(@"Drive\shell\open") == "other.exe", $"on {onOk}");
+            }
+            finally { cu.DeleteSubKeyTree(root, false); }
+        }
+        {   // explorer.exe started by an app: which command lines are a folder DeskDrawer takes over
+            (string Line, string? Want)[] cases =
+            {
+                (@"""C:\WINDOWS\explorer.exe"" /select,""C:\a b\c""", @"C:\a b\c"), (@"C:\WINDOWS\explorer.exe /select,C:\x\f.txt", @"C:\x\f.txt"),
+                (@"explorer.exe ""C:\a, b""", @"C:\a, b"), (@"explorer /e,/select,""C:/x/y""", @"C:\x\y"), (@"explorer.exe /e, C:", @"C:\"), (@"explorer.exe \\pc\share", @"\\pc\share"),
+                (@"C:\WINDOWS\Explorer.EXE", null), (@"explorer.exe /factory,{75dff2b7-6936-4c06-a8bb-676a7b00b24b} -Embedding", null), (@"explorer.exe shell:Downloads", null),
+                (@"explorer.exe ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", null), (@"explorer.exe /root,C:\x", null), (@"explorer.exe https://example.com", null), ("explorer.exe .", null),
+            };
+            var wrong = cases.Where(c => ExplorerCatch.Target(c.Line) != c.Want).Select(c => $"{c.Line} -> {ExplorerCatch.Target(c.Line)}").ToList();
+            check("explorer.exe command lines: folders and files are taken over, everything else stays File Explorer's", wrong.Count == 0, string.Join("; ", wrong));
+        }
+        {   // an antivirus got in the way: the signs, read from the self-test's own folder
+            string note = System.IO.Path.Combine(Settings.Folder, "explorer-takeover.txt"), removed = System.IO.Path.Combine(Settings.Folder, "explorer-catch-off.txt");
+            System.IO.Directory.CreateDirectory(Settings.Folder); System.IO.File.Delete(removed);
+            System.IO.File.WriteAllText(note, "done"); bool quiet = ExplorerCatch.LastTimeReason() == null;
+            System.IO.File.WriteAllText(note, "pending"); bool killed = ExplorerCatch.LastTimeReason() != null, once = ExplorerCatch.LastTimeReason() == null;
+            System.IO.File.WriteAllText(note, "pending"); System.IO.File.SetLastWriteTimeUtc(note, DateTime.UtcNow.AddDays(-400)); bool oldBoot = ExplorerCatch.LastTimeReason() == null;
+            System.IO.File.WriteAllText(removed, "removed"); bool gone = ExplorerCatch.LastTimeReason() != null && !System.IO.File.Exists(removed);
+            System.IO.File.Delete(note);
+            check("antivirus signs: killed just after a takeover or program removed say so once; a clean end or an old note do not", quiet && killed && once && oldBoot && gone, $"clean {quiet}, killed {killed}, once {once}, old {oldBoot}, removed {gone}");
+        }
         {   // the Sidebar submenu: a toggle keeps the menu open, flips its tick at once, and a second click undoes the first
             bool keep = Settings.NoSave; Settings.NoSave = true; var hidden = Settings.Load().HiddenSidebar.ToList();
             var w = MainWindow.ForPick(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "", "Open", Array.Empty<string>(), -1, "Open", 0, 0, 800, 600);
@@ -57,6 +93,28 @@ public static partial class SelfTest
                 finally { Settings.Load().SidebarOrder.Clear(); Settings.Load().SidebarOrder.AddRange(oldOrder); }
             }
             finally { w.FinishPick(); Settings.Load().HiddenSidebar.Clear(); Settings.Load().HiddenSidebar.AddRange(hidden); Settings.NoSave = keep; }
+        }
+        {   // "Always use this app" keeps the type's icon and can be taken back (a test root, never the real classes)
+            string root = @"Software\ddtest-" + Guid.NewGuid().ToString("N")[..6]; var cu = Microsoft.Win32.Registry.CurrentUser;
+            string Val(string k) { using var key = cu.OpenSubKey($@"{root}\{k}"); return key?.GetValue("") as string ?? "(none)"; }
+            try
+            {
+                using (var k = cu.CreateSubKey($@"{root}\.ddt")) k.SetValue("", "old.type");
+                var undo = OpenWithApps.PointType(@"C:\x\app.exe", ".ddt", "old.ico", root);
+                string now = Val(".ddt"), icon = Val(now + @"\DefaultIcon"); undo();
+                var undoNew = OpenWithApps.PointType(@"C:\x\app.exe", ".ddn", null, root); string fallback = Val(@"DeskDrawer.Open.app.ddn\DefaultIcon"); undoNew();
+                check("always use: the type keeps its icon and undo puts the old app back", now == "DeskDrawer.Open.app.ddt" && icon == "old.ico" && Val(".ddt") == "old.type" && fallback == "\"C:\\x\\app.exe\",0" && cu.OpenSubKey($@"{root}\.ddn") == null, $"{now} {icon} {Val(".ddt")} {fallback}");
+            }
+            finally { cu.DeleteSubKeyTree(root, false); }
+        }
+        {   // unpinning the last pin takes it out of the sidebar; an empty read on its own leaves the sidebar alone
+            var w = MainWindow.ForPick(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "", "Open", Array.Empty<string>(), -1, "Open", 0, 0, 800, 600);
+            try
+            {
+                w.ShowPins(new() { ("only", @"C:\Windows") }); w.ShowPins(new()); int kept = w.PinTags().Count;
+                w.ShowPins(new(), @"c:\windows"); check("unpinning the last pin removes it from the sidebar", kept == 1 && w.PinTags().Count == 0, $"kept {kept}, after {w.PinTags().Count}");
+            }
+            finally { w.FinishPick(); }
         }
         {   // reordering the pinned folders
             var cur = new List<string> { "A", "B", "C", "D" };

@@ -137,8 +137,28 @@ struct Calc {
 };
 }
 static ws FormatNum(double v, const char* fmt) { char b[64]; sprintf_s(b, fmt, v); std::string t = b; if (t.find('.') != std::string::npos && t.find('e') == std::string::npos) { while (t.back() == '0') t.pop_back(); if (t.back() == '.') t.pop_back(); } return Widen(t); }
+// "1,000" is a thousand where Windows groups digits with a comma, and one where the comma is the decimal separator. Only a real grouping (1,234,567) loses its
+// separators; any other comma is read as a decimal point, as before, so "2,5" still works everywhere.
+ws PlainNumbers(const ws& s, wchar_t decimal, wchar_t group) {
+    ws out; auto part = [&](wchar_t c) { return iswdigit(c) || c == L'.' || c == L','; };
+    for (size_t i = 0; i < s.size();) {
+        if (!part(s[i])) { out += s[i++]; continue; }
+        size_t j = i; while (j < s.size() && part(s[j])) j++; ws n = s.substr(i, j - i); i = j;
+        size_t k = 0; while (k < n.size() && iswdigit(n[k])) k++; bool grouped = k >= 1 && k <= 3 && n[0] != L'0' && k < n.size() && n[k] == group;
+        while (grouped && k < n.size() && n[k] == group) { size_t d = k + 1; while (d < n.size() && iswdigit(n[d])) d++; grouped = d - k == 4; k = d; }
+        if (grouped && k < n.size()) { grouped = n[k] == decimal; for (size_t d = k + 1; grouped && d < n.size(); d++) grouped = iswdigit(n[d]) != 0; }
+        if (grouped) std::erase(n, group);
+        for (auto& c : n) if (c == L',') c = L'.'; out += n;
+    }
+    return out;
+}
+static ws WindowsNumbers(const ws& s) {
+    wchar_t d[8] = L".", g[8] = L","; GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SDECIMAL, d, 8); GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STHOUSAND, g, 8);
+    return PlainNumbers(s, d[0], g[0]);
+}
 static ws TryCalc(const ws& q0) {
-    ws s; for (wchar_t c : q0) { if (c == L' ') continue; s += c == 0xD7 ? L'*' : c == 0xF7 ? L'/' : c == L',' ? L'.' : c; }
+    ws s; for (wchar_t c : q0) { if (c == L' ') continue; s += c == 0xD7 ? L'*' : c == 0xF7 ? L'/' : c; }
+    s = WindowsNumbers(s);
     if (!s.empty() && s[0] == L'=') s = s.substr(1);
     if (s.size() < 2 || std::none_of(s.begin(), s.end(), iswdigit)) return {};
     {   // a date (2026-12-21, 21/12/2026, 21.12.2026) is a date, not a subtraction
@@ -164,7 +184,7 @@ static ws TryConvert(const ws& q) {
         {L"kmh", {L"speed", 1 / 3.6, L"km/h"}}, {L"km/h", {L"speed", 1 / 3.6, L"km/h"}}, {L"mph", {L"speed", 0.44704, L"mph"}}, {L"m/s", {L"speed", 1, L"m/s"}}};
     static const std::wregex re(LR"(^\s*(-?[\d.,]+)\s*(°?[a-z/]+)\s+(?:to|in|=|->)\s+(°?[a-z/]+)\s*$)", std::regex::icase);
     std::wsmatch m; if (!std::regex_match(q, m, re)) return {};
-    double v = _wtof([&] { ws t = m[1].str(); for (auto& c : t) if (c == L',') c = L'.'; return t; }().c_str());
+    double v = _wtof(WindowsNumbers(m[1].str()).c_str());
     auto strip = [](ws s) { if (!s.empty() && s[0] == 0xB0) s = s.substr(1); return Lower(s); };
     ws from = strip(m[2].str()), to = strip(m[3].str());
     auto T = [](const ws& u) -> wchar_t { return (u == L"c" || u == L"celsius") ? L'C' : (u == L"f" || u == L"fahrenheit") ? L'F' : (u == L"k" || u == L"kelvin") ? L'K' : 0; };
@@ -213,11 +233,12 @@ ws ResolveCommand(const ws& cmd) {
     if (best && FileExists(best->second)) return best->second;   // one check, for the one that is shown
     return {};
 }
-static std::vector<Result> RunAndPaths(const ws& q) {
-    std::vector<Result> list; ws raw = Trim(q); if (raw.empty()) return list;
-    if (StartsI(raw, L"shell:") || StartsI(raw, L"ms-settings:") || raw.find(L"://") != ws::npos) { list.push_back({RKind::Run, raw, L"Run", raw, 960}); return list; }
-    ws path = ExpandPath(raw); bool looks = path.find(L'\\') != ws::npos || raw.find(L'%') != ws::npos || raw[0] == L'~';
-    if (looks) {
+// A network path (\\server\..., or a mapped drive) can take Windows many seconds to answer (measured: 16 s for an address that isn't there).
+static bool OnNetwork(const ws& path) { return StartsI(path, L"\\\\") || (path.size() >= 3 && path[1] == L':' && GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_REMOTE); }
+static bool IsUri(const ws& raw) { return StartsI(raw, L"shell:") || StartsI(raw, L"ms-settings:") || raw.find(L"://") != ws::npos; }
+static bool LooksLikePath(const ws& raw, const ws& path) { return !raw.empty() && (path.find(L'\\') != ws::npos || raw.find(L'%') != ws::npos || raw[0] == L'~'); }
+// What is on the disk at a typed path: the folder or file itself and what starts with it.
+static void LookAt(const ws& raw, const ws& path, std::vector<Result>& list) {
         if (DirExists(path)) { ws n = FileNameOf(path.back() == L'\\' ? path.substr(0, path.size() - 1) : path); list.push_back({RKind::Folder, n.empty() ? path : n, Shorten(path), path, 980}); }
         else if (FileExists(path)) list.push_back({RKind::File, FileNameOf(path), Shorten(DirOf(path)), path, 980});
         ws dir = path.back() == L'\\' ? path : DirOf(path), part = path.back() == L'\\' ? ws() : FileNameOf(path);
@@ -250,10 +271,27 @@ static std::vector<Result> RunAndPaths(const ws& q) {
                 if (list.size() >= 6) break;
             }
         }
+}
+static std::vector<Result> RunAndPaths(const ws& q) {
+    std::vector<Result> list; ws raw = Trim(q); if (raw.empty()) return list;
+    if (IsUri(raw)) { list.push_back({RKind::Run, raw, L"Run", raw, 960}); return list; }
+    ws path = ExpandPath(raw);
+    if (LooksLikePath(raw, path)) {
+        if (OnNetwork(path)) list.push_back({RKind::Run, path, L"Open network path", path, 960});   // Enter works at once; SearchNetworkPath adds what is there
+        else LookAt(raw, path, list);
         return list;
     }
     ws exe = ResolveCommand(raw.substr(0, raw.find(L' '))); if (!exe.empty()) list.push_back({RKind::Run, raw, L"Run command · " + Shorten(exe), raw, 940, exe});
     return list;
+}
+void SearchNetworkPath(const ws& q, std::function<void(std::vector<Result>)> cb) {
+    static std::atomic<uint64_t> latest{0}; uint64_t id = ++latest;
+    ws raw = Trim(q), path = ExpandPath(raw); if (IsUri(raw) || !LooksLikePath(raw, path) || !OnNetwork(path)) return;
+    std::thread([raw, path, id, cb = std::move(cb)] {
+        Sleep(150); if (id != latest) return;   // still typing: don't send the network after every letter
+        std::vector<Result> list; LookAt(raw, path, list);
+        if (id == latest && !list.empty()) UiPost([cb, list] { cb(list); });
+    }).detach();
 }
 static std::vector<std::pair<ws, ws>> g_roots; static uint64_t g_rootsAt = 0;
 static std::vector<Result> TopLevelFolders(const ws& q) {
@@ -323,7 +361,8 @@ static const struct { const wchar_t *name, *uri, *kw; } kSettings[] = {
     {L"About this PC", L"ms-settings:about", L"system info specs rename pc device name"}, {L"Printers & scanners", L"ms-settings:printers", L"print"},
     {L"Mouse", L"ms-settings:mousetouchpad", L"pointer speed scroll"}, {L"Touchpad", L"ms-settings:devices-touchpad", L"gestures trackpad"}, {L"Pen & Windows Ink", L"ms-settings:pen", L"stylus surface pen"}, {L"Cameras", L"ms-settings:camera", L"webcam studio effects"},
     {L"Network & internet", L"ms-settings:network", L"ethernet internet proxy"}, {L"VPN", L"ms-settings:network-vpn", L"vpn"},
-    {L"Mobile hotspot", L"ms-settings:network-mobilehotspot", L"tethering share internet"}, {L"Airplane mode", L"ms-settings:network-airplanemode", L"flight"},     {L"Background", L"ms-settings:personalization-background", L"wallpaper"}, {L"Lock screen", L"ms-settings:lockscreen", L"lock"},
+    {L"Mobile hotspot", L"ms-settings:network-mobilehotspot", L"tethering share internet"}, {L"Airplane mode", L"ms-settings:network-airplanemode", L"flight"},     {L"Background", L"ms-settings:personalization-background", L"wallpaper"}, {L"Colors & dark mode", L"ms-settings:colors", L"accent light transparency colour colours"},
+    {L"Themes", L"ms-settings:themes", L"theme"}, {L"Personalization", L"ms-settings:personalization", L"personalisation personalize theme themes"}, {L"Lock screen", L"ms-settings:lockscreen", L"lock"},
     {L"Fonts", L"ms-settings:fonts", L"font"}, {L"Installed apps", L"ms-settings:appsfeatures", L"uninstall programs remove"}, {L"Default apps", L"ms-settings:defaultapps", L"open with browser"},
     {L"Startup apps", L"ms-settings:startupapps", L"startup boot"}, {L"Your info", L"ms-settings:yourinfo", L"account profile picture"}, {L"Sign-in options", L"ms-settings:signinoptions", L"password pin windows hello fingerprint face"},
     {L"Date & time", L"ms-settings:dateandtime", L"clock timezone time zone"}, {L"Language & region", L"ms-settings:regionlanguage", L"keyboard input greek english"}, {L"Typing", L"ms-settings:typing", L"autocorrect touch keyboard"},
@@ -485,6 +524,7 @@ std::vector<Result> SearchLocal(const ws& query) {
     }
     for (auto& d : DeskSettingEntries()) {   // Desk's own: shown ahead of a Windows entry that matches equally
         double s = ScoreCached(d.title, toks); for (auto& k : Words(d.words)) s = std::max(s, ScoreCached(k, toks) * 0.8);
+        if (toks.size() > 1) s = std::max(s, ScoreCached(d.words, toks) * 0.8);   // "dark mode": the words may be spread over its search words
         if (s > 0) r.push_back({RKind::Setting, d.title, d.sub, d.target, s * 0.95});
     }
     for (auto& d : kDeskQuick) {

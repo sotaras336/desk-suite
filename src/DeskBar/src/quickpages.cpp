@@ -2,6 +2,7 @@
 #include "dmstyle.h"
 #include "quick.h"
 #include "bar.h"
+#include "netpages.h"
 
 // Quick Settings detail pages: Wi-Fi, Bluetooth, Sound (output devices, "also play", per-app volume and routing).
 ws g_wifiPreview;   // --wifipreview <mode>: see quick.h
@@ -80,7 +81,7 @@ Brush CardRed() { return LinearB(0, 0, 1, 1, {{0, Col(0xE5675F)}, {1, Col(0xA13A
 struct WifiPage : PageBase {
     ws connecting, justConnected, formErr, savedPass, savedUser; bool askPass = false, askUser = false; uint64_t connStart = 0; int step = 0; Label* connLabel = nullptr;
     ConnectArt* art = nullptr; Sweep* sweep = nullptr; Label *connTop = nullptr, *connSub = nullptr; View *connCard = nullptr, *connActs = nullptr;   // connecting: the network being joined right now (the form stays put until the answer arrives)
-    Label* netsLabel = nullptr;
+    Label* netsLabel = nullptr; bool formUp = false;   // formUp: a password box is on screen, so a list arriving by itself must not rebuild under it
     View *hero, *list, *netsHead = nullptr; ws expanded; std::vector<WifiNet> nets; Toggle* tg = nullptr; TextBox *pwd = nullptr, *user = nullptr; Label* err = nullptr; View *pwdBox = nullptr, *userBox = nullptr, *pwdHint = nullptr, *userHint = nullptr, *btn = nullptr;
     WifiPage(QuickPanel* p) : PageBase(p) {
         auto* h = PageHeader(this, L"Wi-Fi", [p] { p->Back(); }, &tg); (void)h;
@@ -89,7 +90,7 @@ struct WifiPage : PageBase {
         auto* head = MkBox(this, Lay::H); netsHead = head; auto* sl = SectionLabel(head, L"Available networks"); sl->star = 1; sl->va = Al::Center; netsLabel = sl;
         auto* rf = IconBtn(head, 0xE72C, 36, 13, [this] { Load(true, true); });   /* bigger: at 26 a finger often missed it */ rf->bg = Brush{}; rf->tip = L"Scan again";
         list = MkBox(this, Lay::V);
-        auto* f = Footer(this); MiniPill(f, L"Wi-Fi settings", 0xE713, false, [] { CloseAnd(L"ms-settings:network-wifi"); });        Load(NetSnap().wifiOn);
+        auto* f = Footer(this); MiniPill(f, L"Wi-Fi settings", 0xE713, false, [] { OpenNetSettings(false); });        Load(NetSnap().wifiOn);
         {   // the page keeps itself current while it is open: a network joined or dropped shows at once, signal strengths and new networks every 10 s
             liveSig = LiveSig(); GUARD auto id = std::make_shared<UINT_PTR>(0); auto n = std::make_shared<int>(0);
             *id = UiTimer(2000, [this, w_, id, n] { if (w_.expired()) { UiKillTimer(*id); return; } Live(++*n); });
@@ -118,30 +119,33 @@ struct WifiPage : PageBase {
     }
     void Load(bool on, bool forceFresh = false, bool scan = true) {
         if (!connecting.empty()) return;   // rebuilding now would throw away the password box mid-connect
-        connLabel = nullptr; netsHead->visible = true; list->Clear(); hero->Clear(); NetState ns = NetSnap();
-        if (!on) { Empty(list, 0xEB5E, L"Wi-Fi is off", L"Turn it on with the switch above."); q->Relayout(); return; }
-        if (ns.kind == NetState::WiFi && !ns.name.empty()) BuildHero(ns.name, ns.bars, true, nullptr);
+        connLabel = nullptr; netsHead->visible = true; NetState ns = NetSnap();
+        if (!on) { formUp = false; expanded.clear(); list->Clear(); hero->Clear(); Empty(list, 0xEB5E, L"Wi-Fi is off", L"Turn it on with the switch above."); q->Relayout(); return; }
         if (nets.empty()) nets = WifiLast();
         GUARD
-        if (nets.empty()) {
-            WifiScan(false, [this, w_](bool, std::vector<WifiNet> v) { IFALIVE if (nets.empty() && !v.empty()) { nets = v; Render(); } });
-            Skeleton(list, 4);
-        } else Render();
+        if (!formUp) {   // "Scan again" with a password half typed only scans
+            list->Clear(); hero->Clear();
+            if (ns.kind == NetState::WiFi && !ns.name.empty()) BuildHero(ns.name, ns.bars, true, nullptr);
+            if (nets.empty()) {
+                WifiScan(false, [this, w_](bool, std::vector<WifiNet> v) { IFALIVE if (nets.empty() && !v.empty()) { nets = v; Render(); } });
+                Skeleton(list, 4);
+            } else Render();
+        }
         if (!scan) { q->Relayout(); return; }   // right after joining: a scan now takes the radio off the new network for a moment, just as it is getting its address
         if (forceFresh && netsLabel) netsLabel->Set(L"Searching…");   // the press shows at once: the list often comes back the same, which looked like nothing happened
         WifiScan(true, [this, w_](bool access, std::vector<WifiNet> v) {
             IFALIVE if (netsLabel) netsLabel->Set(L"Available networks");
             if (!access) {
-                list->Clear(); Empty(list, 0xE707, L"Windows blocked the network list", L"Allow desktop apps to use location, then try again.");
+                formUp = false; list->Clear(); Empty(list, 0xE707, L"Windows blocked the network list", L"Allow desktop apps to use location, then try again.");
                 Pill(list, L"Open location settings", 0xE707, true, [] { CloseAnd(L"ms-settings:privacy-location"); }); q->Relayout(); return;
             }
-            nets = v; Render();
+            nets = v; if (!formUp) Render();   // the new list shows when the form closes
         });
         q->Relayout(); (void)forceFresh;
     }
     void Render() {
         if (!connecting.empty()) return;
-        connLabel = nullptr; netsHead->visible = true; list->Clear(); hero->Clear(); NetState ns = NetSnap();
+        formUp = false; connLabel = nullptr; netsHead->visible = true; list->Clear(); hero->Clear(); NetState ns = NetSnap();
         const WifiNet* conn = nullptr; for (auto& n : nets) if (n.connected) conn = &n;
         if (conn) BuildHero(conn->ssid, conn->bars, conn->secured, conn); else if (ns.kind == NetState::WiFi) BuildHero(ns.name, ns.bars, true, nullptr);
         int others = 0;
@@ -178,9 +182,9 @@ struct WifiPage : PageBase {
         chip(0xE968, ns.ip);
         auto* act = Footer(h); act->margin = Thick(0, 14, 0, 0);
         GUARD
-        MiniPill(act, L"Disconnect", 0xE711, false, [this, w_] { WifiDisconnect(); UiOnce(900, [this, w_] { IFALIVE Load(true); }); });
-        MiniPill(act, L"Forget", 0xE74D, false, [this, w_, ssid] { WifiForget(ssid, [this, w_] { IFALIVE nets = WifiLast(); Load(true, false, false); }); });
-        MiniPill(act, L"Properties", 0xE946, false, [] { CloseAnd(L"ms-settings:network-wifi"); });
+        MiniPill(act, L"Disconnect", 0xE711, false, [this, w_] { formUp = false; WifiDisconnect(); UiOnce(900, [this, w_] { IFALIVE Load(true); }); });
+        MiniPill(act, L"Forget", 0xE74D, false, [this, w_, ssid] { formUp = false; WifiForget(ssid, [this, w_] { IFALIVE nets = WifiLast(); Load(true, false, false); }); });
+        MiniPill(act, L"Properties", 0xE946, false, [] { OpenNetSettings(false); });
     }
     void BuildRow(const WifiNet& n) {
         bool open = expanded == n.ssid; ws ssid = n.ssid; bool needPass = n.secured && !n.saved, ent = n.enterprise, known = n.saved; GUARD
@@ -221,6 +225,7 @@ struct WifiPage : PageBase {
         field(L"User name (e.g. your university email)", false, &userBox, &user, &userHint);
         field(L"Network password", true, &pwdBox, &pwd, &pwdHint);
         err = MkLabel(p, L"", FText(12), Col(0xFFA3A3)); err->wrap = true; err->visible = false; err->margin = Thick(2, 0, 0, 8);
+        formUp = askPass;
         if (askPass) { pwdBox->visible = pwdHint->visible = true; pwd->SetText(savedPass, false); }   // coming back after "that password didn't work": what was typed is still there
         if (askUser) { userBox->visible = userHint->visible = true; user->SetText(savedUser, false); }
         if (!formErr.empty()) { err->Set(formErr); err->visible = true; }
@@ -247,7 +252,7 @@ struct WifiPage : PageBase {
     }
     void BuildConnecting(const ws& ssid) {
         connLabel = nullptr; btn = nullptr; pwd = nullptr; user = nullptr; pwdBox = userBox = pwdHint = userHint = nullptr; err = nullptr;   // the form is going away
-        netsHead->visible = false; list->Clear(); hero->Clear();   // just the card: the list of networks comes back when it is over
+        formUp = false; netsHead->visible = false; list->Clear(); hero->Clear();   // just the card: the list of networks comes back when it is over
         auto* h = MkBox(hero, Lay::V); h->radius = 14; h->pad = Thick(16, 20, 16, 18); h->margin = Thick(0, 4, 0, 16); h->bg = CardBlue(); connCard = h;
         art = new ConnectArt(); h->Add(art);
         connTop = MkLabel(h, L"Connecting to", FText(11.5f), Col(K::White, 0xCC)); connTop->ha = Al::Center; connTop->margin = Thick(0, 10, 0, 2);
@@ -307,7 +312,7 @@ struct BtPage : PageBase {
         scan = MiniPill(h, L"Scan", 0xE721, true, [this] { Search(); }); scan->va = Al::Center; tg = h->Add(new Toggle()); tg->va = Al::Center; tg->Set(NetSnap().btOn);
         GUARD tg->onChange = [this, w_](bool on) { NetSetBt(on); UiOnce(on ? 1200 : 200, [this, w_] { IFALIVE Load(); }); };
         content = MkBox(this, Lay::V);
-        auto* f = Footer(this); MiniPill(f, L"Bluetooth settings", 0xE713, false, [] { CloseAnd(L"ms-settings:bluetooth"); });
+        auto* f = Footer(this); MiniPill(f, L"Bluetooth settings", 0xE713, false, [] { OpenNetSettings(true); });
         MiniPill(f, L"Refresh", 0xE72C, false, [this] { Load(true); });
         Load();
         {   // the page keeps itself current: DeskBar is told when a device connects or drops (netsvc.cpp), this shows it within two seconds
@@ -351,7 +356,7 @@ struct BtPage : PageBase {
         ws id = d.id; status[id] = L"Disconnecting…"; Render(devs); EnsureDots(); GUARD
         BtConnectAudio(id, false, [this, w_, id](int r) {
             IFALIVE
-            if (r != 0) { status.erase(id); selected.clear(); ClosePanels(); Launch(L"ms-settings:bluetooth"); return; }
+            if (r != 0) { status.erase(id); selected.clear(); OpenNetSettings(true); return; }
             Poll(id, false, 10);
         });
     }
@@ -421,7 +426,7 @@ struct BtPage : PageBase {
                 auto* nm = MkBox(row, Lay::V); nm->star = 1; nm->va = Al::Center; MkLabel(nm, d.name, FText(13)); MkLabel(nm, busy ? Show(it->second) : ws(L"Not connected"), FText(11.5f), Col(busy ? K::Accent : K::White, busy ? 255 : K::Dim));
                 if (!busy) { auto* b = MiniPill(row, L"Connect", 0xE702, true, [this, dev] { Connect(dev); }); b->va = Al::Center; b->ha = Al::End; }
                 if (!busy) { auto* more = IconBtn(row, 0xE712, 30, 12, [this, dev] { selected = selected == dev.id ? ws() : dev.id; Render(devs); }); more->bg = Brush{}; more->va = Al::Center; more->tip = L"More"; }
-                if (!busy && selected == d.id) { auto* r2 = MkBox(c, Lay::H); r2->gap = 6; r2->margin = Thick(44, 10, 0, 0); MiniPill(r2, L"Forget", 0xE74D, false, [this, dev] { Forget(dev); }); MiniPill(r2, L"Settings", 0xE713, false, [] { CloseAnd(L"ms-settings:bluetooth"); }); }
+                if (!busy && selected == d.id) { auto* r2 = MkBox(c, Lay::H); r2->gap = 6; r2->margin = Thick(44, 10, 0, 0); MiniPill(r2, L"Forget", 0xE74D, false, [this, dev] { Forget(dev); }); MiniPill(r2, L"Settings", 0xE713, false, [] { OpenNetSettings(true); }); }
             }
         }
         q->Relayout();
@@ -477,7 +482,7 @@ float LightStartOf(const ThemeDef& cur) { return cur.kind == 1 ? 0.96f : cur.kin
 // The theme id the colour picker gives (the same ids DeskDrawer and DeskTune's pickers make): black and white at the light bar's ends; a ready-made colour not moved
 // keeps its name with the fade ("blue:40"); anything else is "custom:<hue>:<fade>", with ":<vividness>:<light>" when either is below 100.
 ws ColourIdFrom(float t, const ws& base, bool moved, float hue, float fade, float sat, float soft, float fadeHue) {   // soft/fadeHue: the PC's softness + fade colour (":sat:val:soft:fadeHue")
-    if (int z = LightZone(t)) return z == 1 ? L"black" : L"white";   // black and white: no fade
+    if (int z = LightZone(t)) return z == 1 ? L"black" : !moved && EqI(base, L"light") ? L"light" : L"white";   // black and white: no fade
     ws f = Fmt(L":%d", (int)lroundf(fade)); int sv = (int)lroundf(sat), val = (int)lroundf(LightVal(t) * 100);
     if (!base.empty() && !moved) return base + f;
     ws extra = soft >= 0.5f || fadeHue >= 0 ? Fmt(L":%d:%d:%d:%d", sv, val, (int)lroundf(soft), fadeHue >= 0 ? (int)lroundf(fadeHue) : -1) : sv < 100 || val < 100 ? Fmt(L":%d:%d", sv, val) : ws();
@@ -542,7 +547,7 @@ struct ThemePage : PageBase {
         st->pad.hue = cur.kind != 0 ? 300.f : cur.hue >= 0 ? cur.hue : 205.f;   // the pad sits on the colour in use (Blue is the unshifted original, about 205)
         st->pad.sat = cur.sat * 100; st->pad.t = LightStartOf(cur);
         st->fade = curGrad > 0 ? curGrad : 0.f; st->soft = cur.softness * 100; st->fadeHue = cur.fadeHue;   // the far end of the gradient: "custom:<hue>:<fade>", 0 = none
-        st->base = cur.kind == 0 && !EqI(cur.id, L"custom") ? ws(cur.id) : ws();   // a ready-made colour keeps its exact look until the colour bar is moved ("blue:40")
+        st->base = (cur.kind == 0 && !EqI(cur.id, L"custom")) || EqI(cur.id, L"light") ? ws(cur.id) : ws();   // a ready-made colour keeps its exact look until the colour bar is moved ("blue:40")
         bool previewing = !dm && !EqI(ThemeIdNow(), S.theme);
 
         // 1. the preview: the colour you would get
@@ -611,17 +616,25 @@ struct ThemePage : PageBase {
 
 // ======================================================= Sound
 struct SoundPage : PageBase {
-    View *outputs, *mixer; std::vector<AudioDev> devs;
+    View *outputs, *mics, *mixer; std::vector<AudioDev> devs, micDevs; MicState micShown;
     SoundPage(QuickPanel* p) : PageBase(p) {
         PageHeader(this, L"Sound", [p] { p->Back(); });
         SectionLabel(this, L"Output"); outputs = MkBox(this, Lay::V);
+        auto* sp0 = MkBox(this); sp0->fh = 8; SectionLabel(this, L"Microphone"); mics = MkBox(this, Lay::V);
         auto* sp = MkBox(this); sp->fh = 8; SectionLabel(this, L"Volume mixer"); mixer = MkBox(this, Lay::V);
         auto* f = Footer(this); MiniPill(f, L"Sound settings", 0xE713, false, [] { CloseAnd(L"ms-settings:sound"); }); MiniPill(f, L"App volumes", 0xE9E9, false, [] { CloseAnd(L"ms-settings:apps-volume"); });
         GUARD
         AudioDevices([this, w_](std::vector<AudioDev> d) {
             IFALIVE devs = d;
-            AudioApps([this, w_, d](std::vector<AppAudio> a) { IFALIVE shownApps = AppKey(a); Build(d, a); });
+            AudioMics([this, w_, d](std::vector<AudioDev> mc) {
+                IFALIVE micDevs = mc;
+                AudioApps([this, w_, d](std::vector<AppAudio> a) { IFALIVE shownApps = AppKey(a); Build(d, a); });
+            });
         });
+        {   // the microphone muted or unmuted elsewhere (a headset's button, Windows' settings): its row follows, without rebuilding the page
+            auto id = std::make_shared<UINT_PTR>(0);
+            *id = UiTimer(250, [this, w_, id] { if (w_.expired()) { UiKillTimer(*id); return; } MicState m = Mic(); if (!reloading && !mics->kids.empty() && (m.muted != micShown.muted || m.id != micShown.id) && GetAsyncKeyState(VK_LBUTTON) >= 0) MicRows(); });
+        }
         {   // the page keeps itself current: headphones plugged in or a Bluetooth speaker connecting shows at once, an app that starts or stops playing within two seconds.
             // Never while a button is held: rebuilding the page under a slider being dragged would end the drag.
             auto id = std::make_shared<UINT_PTR>(0); auto gen = std::make_shared<int>(AudioDeviceGen()); auto n = std::make_shared<int>(0);
@@ -636,7 +649,11 @@ struct SoundPage : PageBase {
     }
     ws shownApps = L"?"; bool reloading = false;
     static ws AppKey(const std::vector<AppAudio>& a) { ws k = L"|"; for (auto& x : a) k += std::to_wstring(x.pid) + L"|"; return k; }   // which apps are in the mixer (not their volumes: those are the sliders' business)
-    void Reload(int ms) { if (reloading) return; reloading = true; GUARD UiOnce(ms, [this, w_] { IFALIVE q->ShowDetail(MakeSoundPage(q)); }); }   // one at a time: two queued rebuilds would each replace the page
+    void Reload(int ms) {   // one at a time. Rebuilt in place, once the answers are here: a new page is empty until then, which flashed and lost the scroll
+        if (reloading) return; reloading = true; GUARD
+        UiOnce(ms, [this, w_] { IFALIVE AudioDevices([this, w_](std::vector<AudioDev> d) { IFALIVE AudioMics([this, w_, d](std::vector<AudioDev> mc) { IFALIVE AudioApps([this, w_, d, mc](std::vector<AppAudio> a) {
+            IFALIVE reloading = false; devs = d; micDevs = mc; shownApps = AppKey(a); outputs->Clear(); mixer->Clear(); Build(d, a); }); }); }); });
+    }
     std::set<ws> dupNames;
     void Build(const std::vector<AudioDev>& d, const std::vector<AppAudio>& apps) {
         dupNames.clear(); { std::map<ws, int> n; for (auto& dev : d) n[AudioShortName(dev.name)]++; for (auto& [k, c] : n) if (c > 1) dupNames.insert(k); }   // one headset listed twice (USB + Bluetooth): show the full names so they can be told apart
@@ -649,8 +666,29 @@ struct SoundPage : PageBase {
             s->onChange = [ms](float v, bool) { int lag = (int)lroundf(v * 4); ms->Set(Fmt(L"%d ms", lag)); MirrorSetLag(lag); };
             auto* h = MkLabel(g, L"Hear an echo between a Bluetooth speaker and a wired one? Slide until it is gone.", FText(11), Col(K::White, K::Dim)); h->wrap = true; h->margin = Thick(0, 2, 0, 0);
         }
+        MicRows();
         if (apps.empty()) { auto* l = MkLabel(mixer, L"No apps are playing sound right now", FText(12), Col(K::White, K::Dim)); l->margin = Thick(4, 0, 0, 8); }
         for (auto& a : apps) AppRow(a, d);
+        q->Relayout();
+    }
+    void MicRows() {
+        micShown = Mic(); mics->Clear();
+        if (micDevs.empty()) { auto* l = MkLabel(mics, L"No microphone connected", FText(12), Col(K::White, K::Dim)); l->margin = Thick(4, 0, 0, 8); }
+        std::map<ws, int> n; for (auto& d : micDevs) n[AudioShortName(d.name)]++;
+        for (auto& d : micDevs) {
+            bool def = d.id == micShown.id, off = def && micShown.muted; ws id = d.id;
+            GUARD
+            auto* c = ClickCard(mics, [this, w_, id] { AudioSetDefault(id, [this, w_] { IFALIVE Reload(350); }); }, def);
+            auto* row = MkBox(c, Lay::H); row->gap = 12;
+            Bubble(row, off ? 0xF781 : 0xE720, off ? CardRed() : def ? SolidB(K::Accent) : SolidB(K::White, K::CardHover), def && !off ? Col(K::Black) : Col(K::White), 32);
+            auto* nm = MkBox(row, Lay::V); nm->star = 1; nm->va = Al::Center; MkLabel(nm, n[AudioShortName(d.name)] > 1 ? d.name : AudioShortName(d.name), FText(13));
+            if (def) MkLabel(nm, off ? L"Muted" : L"Main microphone", FText(11), Col(K::White, K::Dim));
+            if (def) {
+                auto* m = Pill(row, off ? L"Unmute" : L"Mute", off ? 0xE720 : 0xF781, false, [this] { AudioSetMicMute(!micShown.muted); MicRows(); });
+                m->pad = Thick(9, 3, 10, 4); m->radius = 11; m->va = Al::Center; if (off) m->bg = CardRed(); m->tip = off ? L"Let apps hear the microphone again" : L"No app hears the microphone until you unmute it";
+            }
+            auto* radio = MkBox(row); radio->fw = radio->fh = 18; radio->radius = 9; radio->va = Al::Center; radio->borderW = def ? 5.f : 1.5f; radio->border = def ? Col(K::Accent) : Col(K::White, K::Dim); if (def) radio->bg = SolidB(K::Black);
+        }
         q->Relayout();
     }
     void DeviceVolume(const AudioDev& d) {
@@ -663,7 +701,7 @@ struct SoundPage : PageBase {
     void OutputRow(const AudioDev& d) {
         ws id = d.id; bool head = ContainsI(d.name, L"Head") || ContainsI(d.name, L"Buds") || ContainsI(d.name, L"JBL"); bool mir = MirrorIsOn(id);
         GUARD
-        auto* c = ClickCard(outputs, [this, w_, id] { if (MirrorIsOn(id)) MirrorRemove(id); AudioSetDefault(id, [this, w_] { IFALIVE Reload(350); }); }, d.def);
+        auto* c = ClickCard(outputs, [this, w_, id] { if (MirrorIsOn(id)) MirrorRemove(id); SoundDeskUserPicked(); AudioSetDefault(id, [this, w_] { IFALIVE Reload(350); }); }, d.def);
         auto* row = MkBox(c, Lay::H); row->gap = 12;
         Bubble(row, head ? 0xE7F6 : 0xE7F5, d.def ? SolidB(K::Accent) : mir ? SolidB(K::Green) : SolidB(K::White, K::CardHover), d.def || mir ? Col(K::Black) : Col(K::White), 32);
         auto* nm = MkBox(row, Lay::V); nm->star = 1; nm->va = Al::Center; MkLabel(nm, dupNames.count(AudioShortName(d.name)) ? d.name : AudioShortName(d.name), FText(13));
@@ -752,8 +790,9 @@ View* Strip_(View* parent, const std::vector<ws>& items, int chosen, int cols, s
     if (auto f = g_slidePos.find(key); !key.empty() && f != g_slidePos.end() && chosen >= 0 && f->second != (float)chosen) { bg->pos = f->second; Anim(bg, &bg->pos, (float)chosen, 150); }
     for (int i = 0; i < (int)items.size(); i++) {
         auto* it = MkBox(bg, Lay::Overlay); it->hit = true; it->radius = 8; it->bgHover = SolidB(K::White, 0x14); bg->items.push_back(it);
-        auto* l = MkLabel(it, items[i], FText(items.size() <= 3 ? 12.5f : 13, 500)); l->ha = l->va = Al::Center; l->ta = TA::Center; l->margin = items.size() <= 3 ? Thick(1, 8) : Thick(6, 8);
-        it->onClick = [pick, i, bg] { Log(L"glide: press %d, slide from %.2f", i, bg->pos); if (bg->pos < 0) bg->pos = (float)i; else Anim(bg, &bg->pos, (float)i, 150); bg->Invalidate(); pick(i); };
+        bool roomy = items.size() <= 3 || key == L"dm-layout";   // four worded choices in one row need the three-item type and margins
+        auto* l = MkLabel(it, items[i], FText(roomy ? 12.5f : 13, 500)); l->ha = l->va = Al::Center; l->ta = TA::Center; l->margin = roomy ? Thick(1, 8) : Thick(6, 8);
+        it->onClick = [pick, i, bg] { if (bg->pos < 0) bg->pos = (float)i; else Anim(bg, &bg->pos, (float)i, 150); bg->Invalidate(); pick(i); };
     }
     return bg;
 }
@@ -763,11 +802,11 @@ struct GlowLayer : View { ws key; ~GlowLayer() { dm::g_cardGlow[key] = opacity; 
 static std::map<ws, float> g_hzNow;   // the Hz number each screen's readout was showing last
 struct DisplayPage : PageBase {
     DisplayPage(QuickPanel* p) : PageBase(p) {
-        Log(L"glide: DisplayPage built"); bg = SolidC(dm::Raw(0x202226)); radius = 0; lay = Lay::Overlay; pad = Thick(0);   // DeskMode's dark panel
+        bg = SolidC(dm::Raw(0x202226)); radius = 0; lay = Lay::Overlay; pad = Thick(0);   // DeskMode's dark panel
         auto* glowA = MkBox(this); glowA->bg = RadialRel(0.05f, 0.0f, 0.75f, 0.32f, {{0, dm::Raw(0x1167C4, 0x80)}, {1, dm::Raw(0x1167C4, 0)}}); glowA->hit = false;   // DeskMode's two soft glows
         auto* glowB = MkBox(this); glowB->bg = RadialRel(1.0f, 1.0f, 0.8f, 0.35f, {{0, dm::Raw(0x1FA7B9, 0x5A)}, {1, dm::Raw(0x1FA7B9, 0)}}); glowB->hit = false;
         auto* col = MkBox(this, Lay::V); col->pad = Thick(18, 16, 18, 14);
-        auto scr = ScreenModes(); int pm = PowerModeNow();
+        auto scr = ScreenModes(); int pm = PowerModeNow(); int plugged; bool extPlugged; ConnectedScreens(plugged, extPlugged);
         bool ext0 = std::any_of(scr.begin(), scr.end(), [](const ScreenMode& m) { return !m.internal; }); ws extName; for (auto& m : scr) if (!m.internal) extName = m.name;
         {   // DeskMode's header: the app tile (back to Quick Settings), the name, the status pills, the gear
             auto* h = MkBox(col, Lay::H); h->gap = 12; h->margin = Thick(0, 0, 0, 14);
@@ -779,7 +818,7 @@ struct DisplayPage : PageBase {
             auto pill = [&](const ws& t, bool dot) { auto* bx = MkBox(pills, Lay::H); bx->bg = dm::Fill(0x12); bx->radius = 9; bx->pad = Thick(8, 2, 9, 3); bx->gap = 6;
                 if (dot) { auto* d = MkBox(bx); d->fw = d->fh = 7; d->radius = 3.5f; d->va = Al::Center; d->bg = SolidC(ext0 ? dm::Raw(0x4CC2FF) : dm::Raw(0xFFFFFF, 0x90)); }
                 MkLabel(bx, t, FText(12), Col(K::White, 0xB0)); };
-            pill(ext0 ? extName + L" connected" : ws(L"No external monitor"), true);
+            pill(ext0 ? extName + L" connected" : ws(extPlugged ? L"Monitor not in use" : L"No external monitor"), true);
             SYSTEM_POWER_STATUS ps{}; GetSystemPowerStatus(&ps); bool ac = ps.ACLineStatus != 0; int pct = ps.BatteryLifePercent <= 100 ? ps.BatteryLifePercent : -1;
             pill(ws(ac ? L"Plugged in" : L"On battery") + (pct >= 0 ? Fmt(L" \u00B7 %d%%", pct) : ws()), false);
             auto* pal = IconBtn(h, 0xE790, 32, 15, [p] { p->ShowDetail(MakeThemePage(p, true), true); }); pal->bg = Brush{}; pal->va = Al::Start; pal->tip = L"DeskMode colour";
@@ -806,16 +845,16 @@ struct DisplayPage : PageBase {
         for (auto& sc : scr) if (!sc.rates.empty()) easySub += (easySub.empty() ? L"" : L" + ") + std::to_wstring(PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)); easySub += L"Hz"; if (S.dmEasySaverOn) easySub += L" \u00B7 saver";
         Preset(pr, 0xEC4A, L"Go max", maxSub, atMax && pm == S.dmMaxMode, [this, scr] { CountPreset(0); Apply(scr, true); });
         if (ext0) {   // DeskMode's "monitor first": the monitor at its best, the built-in screen at 60
-            ws firstSub = L"60 + "; for (auto& sc : scr) if (!sc.internal && !sc.rates.empty()) firstSub += std::to_wstring(sc.rates.back()); firstSub += L"Hz";
-            bool atFirst = true; for (auto& sc : scr) { if (sc.rates.empty()) continue; if (sc.internal ? sc.hz > 60 : sc.hz != sc.rates.back()) atFirst = false; }
-            ws shortName = extName.substr(0, extName.find(L' '));
-            Preset(pr, 0xE7F4, shortName + L" first", firstSub, atFirst && !atMax && pm == 2, [this] { CountPreset(1); GUARD std::thread([this, w_] { DeskModeFirst(); { auto sc_ = ScreenModes(); int pm_ = PowerModeNow(); UiPost([this, w_, sc_, pm_] { IFALIVE Sync(sc_, pm_); }); }; }).detach(); });
+            ws firstSub; for (auto& sc : scr) if (!sc.rates.empty()) firstSub += (firstSub.empty() ? L"" : L" + ") + std::to_wstring(FirstRate(sc)); firstSub += L"Hz";
+            bool atFirst = true; for (auto& sc : scr) if (!sc.rates.empty() && sc.hz != FirstRate(sc)) atFirst = false;
+            ws shortName = extName.substr(0, extName.find(L' ')); if (shortName == L"Generic") shortName = L"Monitor";   // a screen that gives no name of its own is "Generic PnP Monitor"
+            Preset(pr, 0xE7F4, shortName + L" first", firstSub, atFirst && !atMax && pm == S.dmMaxMode, [this] { CountPreset(1); GUARD std::thread([this, w_] { DeskModeFirst(); { auto sc_ = ScreenModes(); int pm_ = PowerModeNow(); UiPost([this, w_, sc_, pm_] { IFALIVE Sync(sc_, pm_); }); }; }).detach(); });
         }
         Preset(pr, 0xEC48, L"Go easy", easySub, atEasy && pm == S.dmEasyMode, [this, scr] { CountPreset(2); Apply(scr, false); });
         // power mode
         dm::Title(col, L"Power mode right now");
         auto* pc = dm::Card(col);
-        powerStrip = (dm::StripBox*)dm::Strip_(pc, {L"Recommended", L"Better", L"Best"}, pm, 3, [this](int i) { Change({}, i); }, L"dm-power");
+        powerStrip = (dm::StripBox*)dm::Strip_(pc, {L"Recommended", L"Better", L"Best"}, pm > 2 ? -1 : pm, 3, [this](int i) { Change({}, i); }, L"dm-power");   // -1: "Best power efficiency" has no button of its own
 
         { int es = EnergySaverLast() /* never ask Windows on the UI thread */; if (es >= 0) {
             auto* r = MkBox(pc, Lay::H); r->margin = Thick(2, 12, 0, 0); auto* g = MkGlyph(r, 0xEBB4, 14, Col(K::White, 0xC0)); g->va = Al::Center; g->margin = Thick(0, 0, 10, 0);
@@ -824,10 +863,25 @@ struct DisplayPage : PageBase {
         // the screens: each one's refresh rates and brightness, in one card (kept compact so the panel needs no scrolling)
         dm::Title(col, L"Screens");
         auto* bcard = dm::Card(col);
+        if (plugged > 1) {   // extend, duplicate or one screen
+            static const int ids[] = {1, 2, 4, 8}; int now = LayoutNow(), chosen = -1; for (int i = 0; i < 4; i++) if (ids[i] == now) chosen = i;
+            SYSTEM_POWER_STATUS ps{}; GetSystemPowerStatus(&ps); bool laptop = !(ps.BatteryFlag & 128);
+            auto* st = dm::Strip_(bcard, {laptop ? L"Laptop" : L"First", L"Duplicate", L"Extend", laptop ? L"Monitor" : L"Second"}, chosen, 4, [this](int i) {
+                GUARD LayoutSwitch(ids[i], [this, w_] { IFALIVE q->ShowDetail(MakeDisplayPage(q), true); }); }, L"dm-layout");
+            st->margin = Thick(0, 0, 0, 12);
+        }
+        auto hdr = HdrScreens();
         for (size_t si = 0; si < scr.size(); si++) {
             auto& sc = scr[si];
             auto* hh = MkBox(bcard, Lay::H); hh->margin = Thick(2, si ? 14 : 0, 0, 8);
             auto* nm = MkLabel(hh, sc.internal ? L"Built-in" : sc.name, FText(13.5f, 600)); nm->star = 1;
+            for (auto& h : hdr) if (EqI(h.device, sc.device)) {   // only screens that can do HDR have the switch
+                auto* l = MkLabel(hh, L"HDR", FText(12.5f), Col(K::White, 0xB0)); l->va = Al::Center; l->margin = Thick(8, 0, 8, 0);
+                auto* t = hh->Add(new Toggle()); t->va = Al::Center; t->margin = Thick(0, 0, 14, 0); t->on = h.on; t->knob = h.on ? 1.f : 0.f; hdrToggles.push_back({h.device, t});   // drawn where it stands: a freshly built switch must not slide
+                t->accName = L"HDR, " + nm->text;   // screen readers: the row's first text alone is just the screen's name
+                t->onChange = [this, h](bool on) { GUARD std::thread([this, w_, h, on] { HdrSet(h, on); UiPost([this, w_] { IFALIVE SyncHdr(); }); }).detach(); };
+                break;
+            }
             { auto* rl = MkLabel(hh, Fmt(L"%d Hz", sc.hz), FText(12.5f), dm::Raw(0x7FD3FF)); for (auto& r : hzr) if (EqI(r.dev, sc.device)) r.row = rl; }
             std::vector<ws> rs; int chosen = -1; for (size_t i = 0; i < sc.rates.size(); i++) { rs.push_back(std::to_wstring(sc.rates[i])); if (sc.rates[i] == sc.hz) chosen = (int)i; }
             ws dev = sc.device; auto rates = sc.rates;
@@ -840,15 +894,37 @@ struct DisplayPage : PageBase {
             auto* s = row->Add(new Slider()); s->star = 1; s->va = Al::Center; both = s; s->value = 50;
             auto* pct = MkLabel(row, L"", FText(12.5f), Col(K::White, 0xB0)); pct->fw = 40; pct->ta = TA::Right; pct->va = Al::Center; bothPct = pct;
             s->onChange = [this](float v, bool) {
-                if (bothBase < 0) bothBase = v;   // the first move: the gap is what the screens have now
-                float d = v - bothBase; for (auto& [dev, sl] : sliders) { int to = std::clamp((int)lroundf(base[dev] + d), 0, 100); BrightSet(dev, to); sl->Set((float)to); }
+                if (bothBase < 0) return;   // no screen has said its brightness yet
+                float d = v - bothBase; for (auto& [dev, sl] : sliders) if (base.count(dev)) { int to = std::clamp((int)lroundf(base[dev] + d), 0, 100); BrightSet(dev, to); sl->Set((float)to); }
                 bothPct->Set(Fmt(L"%d%%", (int)lroundf(v)));
             };
+            BothFromBase();
         }
 
         for (auto& r : hzr) if (auto f = g_hzNow.find(r.dev); f != g_hzNow.end() && (int)f->second != r.shown && r.row) { int to = r.shown; r.shown = (int)f->second; r.big->Set(std::to_wstring(r.shown)); r.row->Set(Fmt(L"%d Hz", r.shown)); CountTo(r.dev, to); }   // carry on from the number the old page was showing
     }
     std::map<ws, Slider*> sliders; std::map<ws, float> base; Slider* both = nullptr; Label* bothPct = nullptr; float bothBase = -1;
+    // bothBase = where the Both knob stands for the brightness in base[]: their average. Moving it shifts every screen by the same amount, keeping the gap.
+    void BothFromBase() {
+        if (!both || both->dragging || base.empty()) return;
+        float avg = 0; for (auto& [k, b] : base) avg += b; avg /= base.size(); both->Set(avg); bothPct->Set(Fmt(L"%d%%", (int)lroundf(avg))); bothBase = avg;
+    }
+    static int FirstRate(const ScreenMode& s) { return PickRate(s, s.internal ? S.dmEasyHz : S.dmMaxMonitorHz); }   // what DeskModeFirst sets
+    // the open page follows a charger or monitor coming or going (the panel's 2.5 s tick)
+    static std::pair<ws, ws> Seen() {
+        SYSTEM_POWER_STATUS ps{}; GetSystemPowerStatus(&ps); ws who = ps.ACLineStatus != 0 ? L"ac" : L"battery", hz;
+        for (auto& m : Monitors()) { DEVMODEW dm{}; dm.dmSize = sizeof dm; EnumDisplaySettingsW(m.device.c_str(), ENUM_CURRENT_SETTINGS, &dm); who += L"|" + m.device; hz += std::to_wstring(dm.dmDisplayFrequency) + L"|"; }
+        int n; bool ext; ConnectedScreens(n, ext); who += Fmt(L"|%d screens, layout %d", n, LayoutNow());
+        for (auto& h : HdrScreens()) { who += L"|hdr " + h.device; hz += h.on ? L"H" : L"-"; }   // flipped in Windows Settings: the switch glides; a screen that gained or lost HDR: a new page
+        return {who, hz};
+    }
+    std::pair<ws, ws> seen = Seen();
+    void Tick() {
+        if (both && both->dragging) return; for (auto& [dev, sl] : sliders) if (sl->dragging) return;
+        auto now = Seen(); if (now == seen) return;
+        if (now.first != seen.first) { q->ShowDetail(MakeDisplayPage(q), true); return; }
+        seen = now; Sync(ScreenModes(), PowerModeNow());
+    }
     void Brightness(View* card, const ws& dev, const ws& label) {   // the screen's brightness (the monitor over DDC/CI, like DeskMode), greyed when the screen doesn't allow it
         auto* row = MkBox(card, Lay::H); row->gap = 10; row->margin = Thick(2, 8, 0, 0);
         if (label.empty()) { auto* gl = MkGlyph(row, 0xE706, 15, Col(K::White, 0xC0)); gl->va = Al::Center; } else { auto* g = MkLabel(row, label, FText(13)); g->fw = 56; g->va = Al::Center; }
@@ -856,14 +932,14 @@ struct DisplayPage : PageBase {
         auto* pct = MkLabel(row, L"", FText(12.5f), Col(K::White, 0xB0)); pct->fw = 40; pct->ta = TA::Right; pct->va = Al::Center;
         sliders[dev] = s;
         // The page is rebuilt after every DeskMode press and the monitor answers over DDC/CI only a moment later: start from what it said last time,
-        // or its slider blinks grey and empty on each press (sot 2026-12-13).
+        // or its slider blinks grey and empty on each press (2026-12-13).
         static std::map<ws, std::pair<bool, int>> last; if (auto it = last.find(dev); it != last.end()) { s->enabled = it->second.first; s->opacity = it->second.first ? 1.f : 0.5f; if (it->second.second >= 0) { s->value = (float)it->second.second; pct->Set(Fmt(L"%d%%", it->second.second)); base[dev] = (float)it->second.second; } }
-        s->onChange = [this, dev, pct](float v, bool) { BrightSet(dev, (int)lroundf(v)); pct->Set(Fmt(L"%d%%", (int)lroundf(v))); base[dev] = v; bothBase = -1; };
+        s->onChange = [this, dev, pct](float v, bool) { BrightSet(dev, (int)lroundf(v)); pct->Set(Fmt(L"%d%%", (int)lroundf(v))); base[dev] = v; BothFromBase(); };
         Mon m{}; bool found = false; for (auto& x : Monitors()) { MONITORINFOEXW mi{}; mi.cbSize = sizeof mi; if (GetMonitorInfoW(x.h, &mi) && EqI(mi.szDevice, dev)) { m = x; found = true; } }
         if (!found) return;
         GUARD BrightOpen(m, [this, w_, s, pct, dev](bool ok, int v) {
             last[dev] = {ok, v}; IFALIVE s->enabled = ok; s->opacity = ok ? 1.f : 0.5f; if (v >= 0) { s->Set((float)v); pct->Set(Fmt(L"%d%%", v)); base[dev] = (float)v; }
-            if (both && !base.empty()) { float avg = 0; for (auto& [k, b] : base) avg += b; avg /= base.size(); both->Set(avg); bothPct->Set(Fmt(L"%d%%", (int)lroundf(avg))); bothBase = -1; }
+            BothFromBase();
             Invalidate();
         });
     }
@@ -881,6 +957,8 @@ struct DisplayPage : PageBase {
     }
     std::vector<View*> presetHl; dm::StripBox* powerStrip = nullptr; Toggle* esToggle = nullptr;
     struct RateStrip { ws dev; std::vector<int> rates; dm::StripBox* box; }; std::vector<RateStrip> rateStrips;
+    std::vector<std::pair<ws, Toggle*>> hdrToggles;
+    void SyncHdr() { for (auto& h : HdrScreens()) for (auto& [dev, t] : hdrToggles) if (EqI(dev, h.device)) t->Set(h.on); }   // what Windows says, also when it refused
     // After a change has landed the page is brought up to date in place (it used to be thrown away and rebuilt, which flashed): every highlight glides to what Windows now says.
     void Sync(const std::vector<ScreenMode>& scr, int pm) {
         if (scr.size() != hzr.size()) { q->ShowDetail(MakeDisplayPage(q), true); return; }   // a screen came or went: a different page
@@ -891,13 +969,14 @@ struct DisplayPage : PageBase {
             for (auto& r : rateStrips) if (EqI(r.dev, sc.device)) { int k = -1; for (size_t i = 0; i < r.rates.size(); i++) if (r.rates[i] == sc.hz) k = (int)i; glide(r.box, k); }
             if (sc.rates.empty()) continue;
             if (sc.hz != PickRate(sc, sc.internal ? S.dmMaxLaptopHz : S.dmMaxMonitorHz)) atMax = false; if (sc.hz != PickRate(sc, sc.internal ? S.dmEasyHz : S.dmEasyMonitorHz)) atEasy = false;
-            if (sc.internal ? sc.hz > 60 : sc.hz != sc.rates.back()) atFirst = false;
+            if (sc.hz != FirstRate(sc)) atFirst = false;
         }
-        if (powerStrip) glide(powerStrip, pm);
+        if (powerStrip) glide(powerStrip, pm > 2 ? -1 : pm);
         bool ext = std::any_of(scr.begin(), scr.end(), [](const ScreenMode& m) { return !m.internal; });
-        std::vector<bool> on; on.push_back(atMax && pm == S.dmMaxMode); if (ext) on.push_back(atFirst && !atMax && pm == 2); on.push_back(atEasy && pm == S.dmEasyMode);
+        std::vector<bool> on; on.push_back(atMax && pm == S.dmMaxMode); if (ext) on.push_back(atFirst && !atMax && pm == S.dmMaxMode); on.push_back(atEasy && pm == S.dmEasyMode);
         for (size_t i = 0; i < presetHl.size() && i < on.size(); i++) Anim(presetHl[i], &presetHl[i]->opacity, on[i] ? 1.f : 0.f, 110);
         int es = EnergySaverLast(); if (es >= 0 && esToggle) esToggle->Set(es == 1);
+        SyncHdr();
     }
     // The refresh readouts count to the new rate over ~110 ms from the moment of the press (the change itself takes a while to land), so the rate never just jumps.
     struct HzRead { ws dev; Label* big; Label* row; int shown; }; std::vector<HzRead> hzr;
@@ -919,6 +998,7 @@ struct DisplayPage : PageBase {
         }).detach();
     }
 };
+void DeskModePageTick(View* page) { if (auto* d = dynamic_cast<DisplayPage*>(page)) { dm::Scope s; d->Tick(); } }
 View* MakeDisplayPage(QuickPanel* q) { dm::Scope s; return new DisplayPage(q); }   // in DeskMode's own colour
 
 // Each screen's refresh rates (a tap on a screen in DeskMode's panel)
@@ -975,6 +1055,7 @@ struct DeskModeSettings : PageBase {
         sw(c3, L"Go max when a monitor and the charger are connected", &S.dmAutoMax);
         sw(c3, L"Go back to how things were when the PC runs on battery or the monitor is unplugged", &S.dmRestore);
         sw(c3, L"Leave screen modes alone while a full-screen game is up", &S.dmGameLock);
+        sw(c3, L"Stay awake at your desk: with a monitor and the charger, no sleep, screen stays on, lid does nothing", &S.dmStayAwake);
         dm::Title(this, L"Shortcuts"); auto* c4 = dm::Card(this);
         auto* k = MkLabel(c4, L"Ctrl+Alt+D the panel \u00B7 M Go max \u00B7 B Go easy \u00B7 F the window in front without its frame (borderless)", FText(12.5f), Col(K::White, 0xC0)); k->wrap = true;
     }

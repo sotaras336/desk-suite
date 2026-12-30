@@ -8,7 +8,7 @@ Brush PanelBrush(bool right) {
     if (g > 0) top = FadeEnd(CurrentTheme(), top, g, 0.002f);   // the fade: the panel's light corner turns toward a lighter shade
     if (g > 0 && right) bar = FadeEnd(CurrentTheme(), bar, g, 0.0015f);   // the bar fades left to right (FadeB): the panel's bottom ends on the bar colour right under it
     // Start (left): light top fading down to the bar colour. Side panels (right): the bar's right-end colour at the bottom, darkest at the top.
-    if (right) top = ShiftColor(bar, 0, -0.12f);
+    if (right) top = ShiftColor(bar, 0, CurrentTheme().kind == 2 && CurrentTheme().hue >= 0 ? -0.04f : -0.12f);   // Light stays very light
     return LinearB(0, 0, 0, 1, {{0, top}, {1, bar}});
 }
 
@@ -19,6 +19,11 @@ void Flyout::Build() {
     root->bg = PanelBrush(anchorRight); root->hit = true;
     onKeyDown = [this](UINT vk, bool c, bool s) { if (OnKey(vk, c, s)) return true; if (vk == VK_ESCAPE) { if (!OnEsc()) Close(); return true; } return false; };
     onDeactivate = [this] { if (shown && !hiding && !keepOpen) Close(); };
+}
+// Alt+F4 closes the panel, like Esc. Left to Windows it destroyed the window, and a panel is built only once: it never opened again until DeskBar restarted.
+LRESULT Flyout::Proc(UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CLOSE) { Close(); return 0; }
+    return Wnd::Proc(m, w, l);
 }
 float Flyout::ContentHeight(float maxH) { Sz d = root->Measure({widthDip, maxH}); return std::min(d.h, maxH); }
 
@@ -104,6 +109,23 @@ void PrewarmPanels() {   // built at idle after start-up so the first open is in
     UiOnce(900, [] { Panel_(Panel::Clock); UiOnce(300, [] { Panel_(Panel::Quick); UiOnce(300, [] { Panel_(Panel::Start); }); }); });
     (void)step;
 }
+// self-test: Alt+F4 on a panel, or on the bar while its search box has the keyboard, must not destroy the window: it is only built once
+bool PanelCloseSelfTest(ws& detail) {
+    auto altF4 = [](HWND h) { SetFocus(h); SendMessageW(h, WM_SYSKEYDOWN, VK_F4, 1 | (1 << 29)); MSG q; while (PeekMessageW(&q, h, 0, 0, PM_REMOVE)) DispatchMessageW(&q); };   // what the window with the keyboard gets (no key is pressed); Windows posts the close
+    const std::pair<Panel, const wchar_t*> all[] = {{Panel::Start, L"Start"}, {Panel::Quick, L"Quick Settings"}, {Panel::Clock, L"Clock"}, {Panel::Clip, L"Clipboard"}, {Panel::Notif, L"Notifications"}};
+    ws bad;
+    for (auto& [p, name] : all) {
+        Flyout* f = Panel_(p); HWND h = f->hwnd;
+        f->shown = true; f->hiding = false; altF4(h);
+        if (!IsWindow(h) || Panel_(p)->hwnd != h) bad += name + ws(L" destroyed for good; ");
+        else if (!f->hiding) bad += name + ws(L" did not close; ");
+        AnimCancel(f); f->shown = f->hiding = false;
+    }
+    Bar bar(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), 0);   // never Init: no screen space is claimed
+    bar.Create(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, -30000, -30000, 10, 10); HWND h = bar.hwnd; altF4(h);
+    if (!IsWindow(h)) bad += L"Bar destroyed";
+    detail = bad; return bad.empty();
+}
 void PanelsSysChanged() { for (auto& f : g_fly) if (f && f->shown) f->OnSysChange(); }
 HMONITOR RecentPanelScreen() { for (auto& f : g_fly) if (f && f->mon && (f->shown || Now() - f->closedAt < 1500)) return f->mon; return nullptr; }   // Start closes as you pick an app: still counts for a moment
 Panel OpenPanel() { for (int i = 0; i < 5; i++) if (g_fly[i] && g_fly[i]->shown && !g_fly[i]->hiding) return (Panel)(i + 1); return Panel::None; }
@@ -117,7 +139,7 @@ void TogglePanel(Panel p, Wnd* from, const char* page) {
     HMONITOR m = nullptr;
     if ((p == Panel::Start || ((p == Panel::Clip || p == Panel::Notif) && !from)) && !g_dev) {   // opened by a key or a gesture (not from a bar's own button): on the screen the mouse is on
         // It used to follow the focused window first, so with the mouse on one screen and the last-used window on another, the Windows key opened Start on the screen
-        // you were not looking at (sot, 6 Dec). The pointer is where you are looking; the log line names both so a miss can be seen.
+        // you were not looking at (6 Dec). The pointer is where you are looking; the log line names both so a miss can be seen.
         POINT c; GetCursorPos(&c); m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
         HWND fg = GetForegroundWindow(); HMONITOR fm = fg && ClassOf(fg) != kWndClass ? MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) : nullptr;
         if (fm && fm != m) Log(L"panel %d: opened on the mouse's screen (%p), not the focused window's (%p)", (int)p, (void*)m, (void*)fm);

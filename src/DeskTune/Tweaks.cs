@@ -16,13 +16,17 @@ public sealed class Tweak
     public string[] Processes { get; init; } = Array.Empty<string>();
     public string Preset { get; init; } = "";   // "safe", "recommended" or "" (only by hand)
     public Func<bool> Present { get; init; } = () => true;
+    /// Another app's service or task (Starters.cs): one switch per program, whatever its version is called today.
+    public bool Starter { get; init; }
+    /// A starter's program (full path).
+    public string Exe { get; init; } = "";
 
     public bool Admin => Ops.Any(o => o.Admin);
     public bool IsApplied => Ops.All(o => o.IsApplied);
     public long MemoryMB(Dictionary<string, long> mb) => Processes.Sum(p => mb.TryGetValue(p.ToLowerInvariant(), out var v) ? v : 0);
 }
 
-public static class Catalogue
+public static partial class Catalogue
 {
     const string CDM = @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
     const string ADV = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -39,6 +43,7 @@ public static class Catalogue
         list.AddRange(Ads());
         list.AddRange(Services());
         list.AddRange(Apps());
+        list.AddRange(Starters());
         return list.Where(t => t.Ops.Count > 0 && t.Present()).ToList();
     }
 
@@ -61,9 +66,9 @@ public static class Catalogue
             using var k = Op.Base(hive).OpenSubKey(runKey); if (k == null) continue;
             foreach (var name in k.GetValueNames())
             {
-                if (name.Length == 0 || k.GetValue(name) is not string cmd) continue;
+                if (name.Length == 0 || name == Watch.RunName || k.GetValue(name) is not string cmd) continue;   // our own sign-in check has its own switch in Settings
                 string id = $"startup:{hive}:{runKey}:{name}"; if (!seen.Add(id)) continue;
-                yield return Make(id, name, ExeOf(cmd), new StartupOp(hive, approved, name));
+                yield return Make(id, name, ProcessOf(cmd), new StartupOp(hive, approved, name));
             }
         }
         foreach (var (hive, folder) in new[] { (CurrentUser, Environment.GetFolderPath(Environment.SpecialFolder.Startup)), (LocalMachine, Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup)) })
@@ -72,7 +77,7 @@ public static class Catalogue
             foreach (var f in Directory.EnumerateFiles(folder))
             {
                 string file = Path.GetFileName(f); if (file.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                yield return Make($"startup:{hive}:folder:{file}", Path.GetFileNameWithoutExtension(file), LinkTarget(f), new StartupOp(hive, Approved + @"\StartupFolder", file));
+                yield return Make($"startup:{hive}:folder:{file}", Path.GetFileNameWithoutExtension(file), ProcessOf(LinkTarget(f)), new StartupOp(hive, Approved + @"\StartupFolder", file));
             }
         }
         // Store apps that start with Windows (Teams, Phone Link, Spotify from the Store...): their startup tasks
@@ -85,11 +90,13 @@ public static class Catalogue
                     foreach (var task in pk.GetSubKeyNames())
                     {
                         using var tk = pk.OpenSubKey(task); if (tk?.GetValue("State") is not int) continue;
-                        string name = FriendlyPackage(pkg);
+                        string name = FriendlyPackage(pkg), id = $"appstartup:{pkg}:{task}";
+                        var op = new AppStartupOp($@"{apps}\{pkg}\{task}");
                         yield return new Tweak
                         {
-                            Id = $"appstartup:{pkg}:{task}", Category = "Starts with Windows", Title = $"Don't start {name} with Windows",
-                            Lose = $"{name} won't open by itself when you sign in. You can still open it yourself.", Ops = new() { new AppStartupOp($@"{apps}\{pkg}\{task}") },
+                            Id = id, Category = "Starts with Windows", Title = $"Don't start {name} with Windows",
+                            Lose = $"{name} won't open by itself when you sign in. You can still open it yourself.", Ops = new() { op },
+                            Present = () => op.State != 4 || Log.Touched(id),   // switched on by policy: the switch could do nothing
                         };
                     }
                 }
@@ -104,10 +111,24 @@ public static class Catalogue
         return x > 0 ? cmd[..(x + 4)] : cmd.Split(' ')[0];
     }
 
+    /// The command a Startup-folder file runs: a shortcut's target with its arguments, or the file itself.
     static string LinkTarget(string lnk)
     {
-        if (!lnk.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return lnk;
-        try { dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!; return (string)sh.CreateShortcut(lnk).TargetPath; } catch { return ""; }
+        if (!lnk.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return $"\"{lnk}\"";
+        try { dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!; dynamic l = sh.CreateShortcut(lnk); return $"\"{(string)l.TargetPath}\" {(string)l.Arguments}"; } catch { return ""; }
+    }
+
+    /// The program whose memory a startup command stands for. A launcher isn't it: Squirrel's Update.exe (Discord...) names the real one,
+    /// and rundll32 and friends run something that can't be told apart by process name, so no number is shown.
+    public static string ProcessOf(string cmd)
+    {
+        string exe = ExeOf(cmd), name = Path.GetFileNameWithoutExtension(exe).ToLowerInvariant();
+        if (name == "update")
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(cmd, "--processStart(?:AndWait)?[ =]+\"?([^\"]+?\\.exe)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value : "";
+        }
+        return name is "rundll32" or "cmd" or "conhost" or "powershell" or "pwsh" or "wscript" or "cscript" or "explorer" or "regsvr32" or "msiexec" ? "" : exe;
     }
 
     /// "MicrosoftTeams_8wekyb3d8bbwe" -> "MicrosoftTeams", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0" -> "SpotifyMusic".
@@ -161,7 +182,39 @@ public static class Catalogue
             Lose = "Store apps (Mail, Phone Link, WhatsApp...) can't update or notify while closed; notifications may arrive late.",
             Ops = new() { M(@"Software\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", 2) },
         };
+        bool sharingOff = SharingOffInWindows();
+        yield return new Tweak
+        {
+            Id = "share-updates", Category = "Windows extras", Title = "Stop sharing update downloads with other PCs",
+            Lose = "This PC gets Windows and Store updates from Microsoft only: it no longer swaps parts of them with other PCs.",
+            Ops = new() { new RegOp(LocalMachine, @"Software\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0) { OffAnyway = () => sharingOff } },
+        };
+        yield return new Tweak
+        {
+            Id = "recall", Category = "Windows extras", Title = "Turn off Recall snapshots",
+            Lose = "Recall stops saving pictures of your screen. Windows deletes the ones already saved, and switching this back can't bring them back.",
+            Ops = new() { M(@"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 1) },
+            Present = () => HasRecall || Log.Touched("recall"),
+        };
+        yield return new Tweak
+        {
+            Id = "clicktodo", Category = "Windows extras", Title = "Turn off Click to Do",
+            Lose = "The actions on what's on your screen (Win+click).",
+            Ops = new() { M(@"Software\Policies\Microsoft\Windows\WindowsAI", "DisableClickToDo", 1) },
+            Present = () => HasRecall || Log.Touched("clicktodo"),
+        };
     }
+
+    /// Settings' own "downloads from other devices" toggle is stored where only Windows can read it, so Delivery Optimization is asked what it does.
+    static bool SharingOffInWindows()
+    {
+        try { foreach (dynamic c in Wmi(@"root\Microsoft\Windows\DeliveryOptimization").ExecQuery("SELECT * FROM MSFT_DeliveryOptimizationConfig")) return SharingOff(Convert.ToInt32((object)c.Properties_.Item("DownloadMode").Value), Convert.ToInt32((object)c.Properties_.Item("DownloadModeProvider").Value)); }
+        catch { }
+        return false;
+    }
+
+    /// Modes 0, 99 and 100 swap nothing with other PCs. Provider 5 is the policy value, which the switch reads itself: right after an undo Windows can still report it.
+    public static bool SharingOff(int mode, int provider) => mode is 0 or 99 or 100 && provider != 5;
 
     // ---------------------------------------------------------------- ads, suggestions, nags
 
@@ -203,14 +256,20 @@ public static class Catalogue
         yield return S("svc-search", "Turn off the Windows Search index", "Search in File Explorer, Outlook and Windows' own Start gets slow or stops finding files. DeskBar and DeskDrawer use their own index and are not affected. Frees about 170 MB.", "", new[] { "SearchIndexer", "SearchProtocolHost", "SearchFilterHost" }, "WSearch");
         yield return S("svc-surfaceml", "Turn off the Surface Machine Learning service", "Surface camera and sensor extras such as automatic framing. Frees about 140 MB.", "", Array.Empty<string>(), "SurfaceMachineLearningService");
         yield return S("svc-location", "Turn off location", "Apps can't find where you are (Weather, Maps, Find my device).", "", Array.Empty<string>(), "lfsvc");
-        if (!HasRealPrinter()) yield return S("svc-print", "Turn off printing (no printer is set up)", "Printing, until you add a printer and switch this back on.", "recommended", new[] { "spoolsv" }, "Spooler");
+        // never a preset: stopping the service also stops "Microsoft Print to PDF". Still listed once DeskTune switched it off, so it can be switched back.
+        bool printer = HasRealPrinter();
+        if (!printer || Log.Touched("svc-print")) yield return S("svc-print", printer ? "Turn off printing" : "Turn off printing (no printer is set up)", "All printing, \"Microsoft Print to PDF\" included, until you switch this back on.", "", new[] { "spoolsv" }, "Spooler");
     }
 
     static bool HasRealPrinter()
     {
         using var k = Op.Base(LocalMachine).OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Print\Printers");
-        return k?.GetSubKeyNames().Any(n => !n.StartsWith("Microsoft Print to PDF") && !n.StartsWith("Microsoft XPS") && !n.StartsWith("OneNote") && !n.Equals("Fax", StringComparison.OrdinalIgnoreCase)) ?? false;
+        using var c = Op.Base(CurrentUser).OpenSubKey(@"Printers\Connections");   // network printers you connected to are only listed here
+        return HasRealPrinter(k?.GetSubKeyNames() ?? Array.Empty<string>(), c?.GetSubKeyNames() ?? Array.Empty<string>());
     }
+
+    public static bool HasRealPrinter(IEnumerable<string> machine, IEnumerable<string> connections) =>
+        connections.Any() || machine.Any(n => !n.StartsWith("Microsoft Print to PDF") && !n.StartsWith("Microsoft XPS") && !n.StartsWith("OneNote") && !n.Equals("Fax", StringComparison.OrdinalIgnoreCase));
 
     // ---------------------------------------------------------------- preinstalled apps (removed for this user; reinstall from the Store)
 
@@ -219,8 +278,8 @@ public static class Catalogue
         foreach (var (pkg, name, preset) in new[] {
             ("Microsoft.BingNews", "Microsoft News", "recommended"), ("Microsoft.MicrosoftSolitaireCollection", "Solitaire", "recommended"), ("Microsoft.GetHelp", "Get Help", "recommended"),
             ("Microsoft.Getstarted", "Tips", "recommended"), ("Microsoft.WindowsFeedbackHub", "Feedback Hub", "recommended"), ("Microsoft.People", "People", "recommended"),
-            ("Microsoft.PowerAutomateDesktop", "Power Automate", "recommended"), ("MicrosoftTeams", "Teams (personal chat)", "recommended"), ("Microsoft.549981C3F5F10", "Cortana", "recommended"),
-            ("Microsoft.MixedReality.Portal", "Mixed Reality Portal", "recommended"), ("Microsoft.SkypeApp", "Skype", "recommended"),
+            ("Microsoft.PowerAutomateDesktop", "Power Automate", "recommended"), ("MicrosoftTeams", "Teams (personal chat)", "recommended"), ("Microsoft.549981C3F5F10", "Cortana", ""),
+            ("Microsoft.MixedReality.Portal", "Mixed Reality Portal", ""), ("Microsoft.SkypeApp", "Skype", ""),
             ("king.com.CandyCrushSaga", "Candy Crush Saga", "recommended"), ("king.com.CandyCrushSodaSaga", "Candy Crush Soda Saga", "recommended"),
             ("Clipchamp.Clipchamp", "Clipchamp", ""), ("Microsoft.BingWeather", "Weather", ""), ("Microsoft.MicrosoftOfficeHub", "Microsoft 365 (Office) hub", ""),
             ("Microsoft.WindowsMaps", "Maps", ""), ("Microsoft.Windows.DevHome", "Dev Home", ""), ("Microsoft.OutlookForWindows", "Outlook (new)", ""), ("Microsoft.Todos", "To Do", "") })
@@ -229,7 +288,7 @@ public static class Catalogue
             yield return new Tweak
             {
                 Id = "app:" + pkg, Category = "Preinstalled apps", Title = $"Remove {name}", Preset = preset,
-                Lose = $"The {name} app, for your account only. Reinstall it from the Microsoft Store any time.", Ops = new() { op },
+                Lose = $"The {name} app and what it saved on this PC, for your account only. " + (AppxOp.Retired.Contains(pkg) ? "Microsoft has retired it, so it may not be possible to put it back." : "You can reinstall it from the Microsoft Store."), Ops = new() { op },
                 Present = () => op.Present || Log.Touched("app:" + pkg),
             };
         }

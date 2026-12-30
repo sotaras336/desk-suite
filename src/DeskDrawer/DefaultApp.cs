@@ -42,7 +42,7 @@ public static class DefaultApp
         }
         if (on) { using var k = cu.CreateSubKey(WinE + @"\command"); k.SetValue("", $"\"{exe}\" shell:Home"); k.SetValue("DelegateExecute", ""); }
         else cu.DeleteSubKeyTree(WinE, false);
-        AutoPlay(on, exe); Places(on, exe);
+        AutoPlay(on, exe); Places(on, exe); Verbs(on, exe);
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);   // SHCNE_ASSOCCHANGED: tell the shell right away
     }
 
@@ -58,19 +58,26 @@ public static class DefaultApp
     {
         var cu = Registry.CurrentUser;
         foreach (var (clsid, tag) in PlaceIcons)
-        {
-            string open = $@"{classes}\CLSID\{clsid}\shell\open";
-            if (on)
-            {
-                using (var old = cu.OpenSubKey(open + @"\command")) if (old?.GetValue("") is string o && o.Length > 0 && !o.Contains("DeskDrawer", StringComparison.OrdinalIgnoreCase) && !o.Contains("Dexplorer", StringComparison.OrdinalIgnoreCase)) continue;   // another program's: not taken over
-                using var k = cu.CreateSubKey(open + @"\command"); k.SetValue("", $"\"{exe}\" \"{tag}\""); k.SetValue("DelegateExecute", ""); }
-            else
-            {
-                using (var k = cu.OpenSubKey(open + @"\command")) if (k?.GetValue("") is not string c || !(c.Contains("DeskDrawer", StringComparison.OrdinalIgnoreCase) || c.Contains("Dexplorer", StringComparison.OrdinalIgnoreCase))) continue;   // not ours: leave it
-                cu.DeleteSubKeyTree(open, false);
+            if (Point($@"{classes}\CLSID\{clsid}\shell\open", on, exe, tag) && !on)
                 foreach (var parent in new[] { $@"{classes}\CLSID\{clsid}\shell", $@"{classes}\CLSID\{clsid}" }) try { cu.DeleteSubKey(parent, false); } catch (InvalidOperationException) { break; }   // only while empty
-            }
-        }
+    }
+
+    /// An app can ask for a folder's "open" or "explore" by name, which skips the default verb above and got File Explorer, so those two point at DeskDrawer too.
+    public static void Verbs(bool on, string exe, string classes = @"Software\Classes")
+    {
+        foreach (var cls in Classes) foreach (var verb in new[] { "open", "explore" }) Point($@"{classes}\{cls}\shell\{verb}", on, exe, "%1");
+    }
+
+    /// Points one verb at DeskDrawer, or with off removes it. Another program's command is never touched (false: left as it was).
+    private static bool Point(string key, bool on, string exe, string arg)
+    {
+        var cu = Registry.CurrentUser;
+        string old; using (var k = cu.OpenSubKey(key + @"\command")) old = k?.GetValue("") as string ?? "";
+        bool ours = old.Contains("DeskDrawer", StringComparison.OrdinalIgnoreCase) || old.Contains("Dexplorer", StringComparison.OrdinalIgnoreCase);
+        if (on ? old.Length > 0 && !ours : !ours) return false;
+        if (!on) { cu.DeleteSubKeyTree(key, false); return true; }
+        using (var k = cu.CreateSubKey(key + @"\command")) { k.SetValue("", $"\"{exe}\" \"{arg}\""); k.SetValue("DelegateExecute", ""); }
+        return true;
     }
 
     /// A plugged-in disk is opened by AutoPlay, whose "Open folder" asks for Folder\open (File Explorer) and skips the Drive default above,

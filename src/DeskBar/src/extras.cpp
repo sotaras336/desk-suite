@@ -30,7 +30,7 @@ ws WallpaperThemeId() {
     int best = 0; double bv = -1; for (int i = 0; i < 36; i++) { double v = bins[i] + (bins[(i + 1) % 36] + bins[(i + 35) % 36]) * 0.5; if (v > bv) { bv = v; best = i; } }
     float hue = best * 10 + 5.f; ws id; float bd = 1e9f;
     for (int i = 0; i < kThemeCount; i++) {
-        const ThemeDef& t = kThemes[i]; if (t.kind != 0) continue; float th = t.hue >= 0 ? (float)t.hue : 205.f;   // Blue is the unshifted original, around 205 degrees
+        const ThemeDef& t = kThemes[i]; if (t.kind != 0 || EqI(t.id, L"dark")) continue; float th = t.hue >= 0 ? (float)t.hue : 205.f;   // Blue is the unshifted original, around 205 degrees
         float dist = fabsf(hue - th); if (dist > 180) dist = 360 - dist; if (dist < bd) { bd = dist; id = t.id; }
     }
     Log(L"wallpaper colour: hue %d -> %s", (int)hue, id.c_str()); return id;

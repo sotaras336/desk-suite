@@ -1,6 +1,6 @@
-# Desk Suite 4.0 User Guide
+# Desk V6 User Guide
 
-Written for Desk 4.0, 24 Nov 2026.
+Updated for Desk V6, December 2026.
 
 ## Welcome
 
@@ -25,11 +25,11 @@ DeskDrawer and DeskTune need Microsoft's free [.NET 10 Desktop Runtime (x64)](ht
 
 Every gear button in every Desk app opens the same **Desk settings** window, on that app's page. Changes apply the moment you make them; there is no OK button. You can also open it by right-clicking an empty part of the bar and choosing **Desk settings**.
 
-The pages are: Taskbar, Screens and windows, DeskMode, Colours, DeskDrawer, DeskTune, Desk apps, and Start-up and updates. A **Windows Settings** link at the bottom of the rail opens Windows' own Settings.
+The pages are: Taskbar, Screens and windows, DeskMode, Wi-Fi, Bluetooth, Colours, DeskDrawer, DeskTune, Desk apps, Start-up and updates, and Help. A **Windows Settings** link at the bottom of the rail opens Windows' own Settings.
 
 ### Colours
 
-Pick a colour theme in Quick Settings > Colour (on the bar), or in DeskDrawer's View menu. There are ten themes, including black, white and glass, plus a full custom colour picker with Saturation, Softness and Fade, and **Match my wallpaper**.
+Pick a colour theme in Quick Settings > Colour (on the bar), or in DeskDrawer's View menu. There are twelve themes, including black, white, glass and a very light blue, plus a full custom colour picker with Saturation, Softness and Fade, and **Match my wallpaper**.
 
 In Desk settings > **Colours**, **Same colour for every app** is on by default. Turn it off to give DeskBar, DeskMode, DeskDrawer and DeskTune each their own colour. DeskBar and DeskMode take a second to restart into a new colour.
 
@@ -44,6 +44,44 @@ Desk settings > Start-up and updates > **Your settings**: **Save** copies everyt
 ### Uninstall
 
 Open Start and choose **Uninstall DeskBar**, **Uninstall DeskDrawer** or **Uninstall DeskTune**. DeskBar gives the taskbar back to Windows. DeskDrawer gives folders and Win+E back to File Explorer. DeskTune leaves your changes in place, so press **Put everything back** in DeskTune first if you want Windows exactly as it was.
+
+## New in Desk V6
+
+### New colours
+- A new dark theme and a very light blue one, across all the apps.
+- On first start, Desk now matches Windows: Light if Windows is in light mode, Dark if it's in dark mode. A colour you already chose stays.
+
+### New in DeskBar
+- **Sound:** scroll on the volume icon to change the volume. Pick and mute your microphone on the Sound page. "Sound follows your desk" moves sound to your speakers when you dock (off by default).
+- **Apps on the bar:** right-click an app to open a recent file, from a short, compact menu. Windows key + 1 to 9 opens your pinned apps.
+- **Download progress and dots:** a progress bar under an app's icon, and a dot when it has a new notification (both off by default).
+- **Snap layouts:** drag a window to the top, or press Windows key + Z, and pick where it goes (off by default).
+- **Timer and stopwatch** in the clock panel, counting in milliseconds.
+- **Project, VPN and Focus** open inside Quick Settings. Do not disturb can be on for 30 minutes, 1 or 2 hours.
+- **Wi-Fi and Bluetooth pages** in Settings: join, forget, show a password, add and remove devices.
+
+### New in DeskMode
+- Choose Laptop, Duplicate, Extend or Monitor only. It goes back by itself unless you keep it.
+- An HDR switch for screens that can do HDR.
+- **Stay awake at your desk:** with monitor and charger connected, closing the lid does nothing (off by default).
+- Settings per game: screen rate, power mode, Energy saver and brightness (off by default).
+- Dim the screens and turn on night light in the evening (off by default).
+- Go easy when you unplug the charger, and reminders at 80% and 20% battery (off by default).
+
+### New in DeskDrawer
+- Its own windows for copying, moving, deleting and "already there", with progress and time left.
+- Its own Properties window.
+- **What's filling my disk:** the biggest folders and files first. Small folders show their final size in about a second.
+- Search by date, size and words inside files (text, Word, Excel, PowerPoint, PDF).
+- OneDrive marks on every file, tick boxes for touch, Redo (Ctrl+Y), and column widths are remembered.
+- On a phone: rename and new folder, and it can open by itself when you plug the phone in (off by default). The phone shows its free space in This PC and Home.
+
+### New in DeskTune
+- **Free up disk space:** see temporary files and caches and delete the ones you choose. This cannot be undone.
+- Tells you when something you switched off is on again, or when an app adds itself to startup (off by default).
+- A list of other apps' hidden background services and tasks, which you can switch off and back on.
+- What each startup app used at sign-in.
+- New switches: stop sharing update downloads with other PCs, and Recall and Click to Do where your PC has them.
 
 ## DeskBar
 
@@ -102,7 +140,7 @@ Click the Wi-Fi, sound and battery icons. It has:
   - **Wi-Fi**: nearby networks, password entry, **Forget**, and **Open sign-in page** when a café or hotel network wants you to sign in.
   - **Bluetooth**: paired devices, **Connect**, **Disconnect**, **Forget**, and **Add device** to pair a new one.
   - **Sound**: the main output, **App volumes**, and **Also play**, which plays the same sound on a second device. If you hear an echo between a Bluetooth speaker and a wired one, move the **Bluetooth delay** slider until it is gone.
-  - **Colour**: the ten themes, the custom colour picker, **Match my wallpaper**, and DeskMode's own colour.
+  - **Colour**: the twelve themes, the custom colour picker, **Match my wallpaper**, and DeskMode's own colour.
 - The media player, battery state and memory in use.
 
 ### DeskBar settings

@@ -34,7 +34,7 @@ const wchar_t* kOldDefaultPins[] = {L"Outlook", L"Microsoft Store", L"Photos", L
 struct StartPanel : Flyout {
     SearchBox* search; View *home, *allApps, *results; Scroll *homeScroll, *allScroll, *resList; View *resCol, *preview, *glow[3]; Label *greet, *dateL, *userL; Glyph* dayG; View* clearBtn; Glyph* sIcon; View* sBox;
     PagedScroll* pinScroll; View *pinGrid, *pinDots, *folders, *recentFilters, *recentGrid, *allList;
-    std::vector<RecentItem> recents; ws recentFilter = L"All"; ws homeKey; std::vector<std::pair<Result, View*>> rows; int sel = -1; std::vector<Result> local, files; UINT_PTR drift = 0; uint64_t driftT0 = 0;
+    std::vector<RecentItem> recents; ws recentFilter = L"All"; ws homeKey; std::vector<std::pair<Result, View*>> rows; int sel = -1; std::vector<Result> local, files, net; bool picked = false, pending = false; UINT_PTR drift = 0; uint64_t driftT0 = 0;   // picked: you moved the highlight yourself; pending: file results not in yet
     bool searchFocus = false, importing = false; View *col, *body;
 
     StartPanel() : Flyout(Panel::Start, 640, false) {
@@ -141,7 +141,7 @@ struct StartPanel : Flyout {
     void ShowHome() { homeScroll->visible = true; allScroll->visible = false; results->visible = false; Relayout(); }
     void ShowAll() { RenderAll(); homeScroll->visible = false; results->visible = false; allScroll->visible = true; allScroll->ScrollTo(0, false); Relayout(); }
     void OnOpen() override {
-        search->SetText(L"", false); clearBtn->visible = false; UpdateGreeting(); ShowHome();
+        search->SetText(L"", false); clearBtn->visible = false; UpdateGreeting(); ShowHome(); files.clear(); net.clear();
         SeedPins();
         ws key; for (auto& p : S.startPins) key += p + L"|"; key += L"#"; for (auto& f : S.quickFolders) key += f + L"|"; key += Fmt(L"#%d", (int)CatalogApps().size());
         if (key != homeKey) { homeKey = key; RenderPinned(); RenderFolders(); } else Relayout();
@@ -175,7 +175,7 @@ struct StartPanel : Flyout {
     }
     bool SearchKey(UINT vk) {
         if (!results->visible) return false;
-        if (vk == VK_DOWN) { Select(sel + 1); return true; } if (vk == VK_UP) { Select(sel - 1); return true; }
+        if (vk == VK_DOWN) { picked = true; Select(sel + 1); return true; } if (vk == VK_UP) { picked = true; Select(sel - 1); return true; }
         if (vk == VK_RETURN) {
             if (sel >= 0 && sel < (int)rows.size()) {
                 auto& r = rows[sel].first; bool admin = (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000);
@@ -364,18 +364,24 @@ struct StartPanel : Flyout {
     // ------------------------------------------------ search
     void RunSearch() {
         if (search->text.size() == 1) Log(L"search started, first key %04x", search->text[0]);   // once per search, never what was typed
-        ws q = Trim(search->text); if (q.empty()) { ShowHome(); return; }
+        ws q = Trim(search->text); if (q.empty()) { files.clear(); net.clear(); ShowHome(); return; }
         homeScroll->visible = false; allScroll->visible = false; results->visible = true;
-        local = SearchLocal(q); files.clear(); RenderResults(false);
-        SearchFiles(q, [this, q](std::vector<Result> f) { if (!shown || Trim(search->text) != q) return; for (auto& x : f) x.score += HabitBoost(q, x.kind, x.target); files = std::move(f); RenderResults(true); if (onFiles) onFiles(); });
+        local = SearchLocal(q); picked = false; pending = true;
+        // The file results on screen that still fit what is typed stay until the new ones arrive (that takes from 0.1 s to seconds): clearing them made them blink on every letter.
+        files = StillMatching(q, std::move(files)); Boost(q, files);
+        ws path = ExpandPath(q); std::erase_if(net, [&](const Result& r) { return !StartsI(r.target, path); });
+        RenderResults(false);
+        SearchFiles(q, [this, q](std::vector<Result> f) { if (!shown || Trim(search->text) != q) return; Boost(q, f); files = std::move(f); pending = false; RenderResults(true); if (onFiles) onFiles(); });
+        SearchNetworkPath(q, [this, q](std::vector<Result> f) { if (!shown || Trim(search->text) != q) return; Boost(q, f); net = std::move(f); RenderResults(true); });
     }
+    static void Boost(const ws& q, std::vector<Result>& v) { for (auto& x : v) x.score += HabitBoost(q, x.kind, x.target); }
     std::function<void()> onFiles;   // dev (--perf): told when the file results are in
     void RenderResults(bool keep) {
-        ws prev = keep && sel >= 0 && sel < (int)rows.size() ? rows[sel].first.target : ws();
-        resCol->Clear(); rows.clear(); std::vector<Result> all = local; all.insert(all.end(), files.begin(), files.end());
+        ws prev = keep && picked && sel >= 0 && sel < (int)rows.size() ? rows[sel].first.target : ws();   // a highlight you did not move follows "Best match", so Enter opens what that says
+        resCol->Clear(); rows.clear(); std::vector<Result> all = local; all.insert(all.end(), files.begin(), files.end()); all.insert(all.end(), net.begin(), net.end());
         std::stable_sort(all.begin(), all.end(), [](const Result& a, const Result& b) { return a.score > b.score; });
         std::set<std::pair<int, ws>> seen; std::vector<Result> u; for (auto& r : all) if (seen.insert({(int)r.kind, Lower(r.target)}).second) u.push_back(r);
-        if (u.empty()) { auto* l = MkLabel(resCol, L"No results for “" + Trim(search->text) + L"”", FText(13), Col(K::White, K::Dim)); l->margin = Thick(12, 12, 0, 0); preview->Clear(); sel = -1; Relayout(); return; }
+        if (u.empty()) { if (!pending) { auto* l = MkLabel(resCol, L"No results for “" + Trim(search->text) + L"”", FText(13), Col(K::White, K::Dim)); l->margin = Thick(12, 12, 0, 0); } preview->Clear(); sel = -1; Relayout(); return; }   // not "No results" while files are still coming
         Result best = u[0]; Section(L"Best match"); AddRow(best, true);
         struct Sec { RKind k; const wchar_t* t; int max; }; static const Sec secs[] = {{RKind::Run, L"Run", 5}, {RKind::App, L"Apps", 5}, {RKind::Program, L"Programs", 5}, {RKind::Setting, L"Settings", 5}, {RKind::Folder, L"Folders", 6}, {RKind::File, L"Files", 14}};
         for (auto& s : secs) {
@@ -464,6 +470,18 @@ struct StartPanel : Flyout {
 };
 }
 Flyout* MakeStartPanel() { return new StartPanel(); }
+
+// --selftest: the highlight follows "Best match" when better results arrive, unless you moved it yourself (the panel is built, never shown).
+bool StartSearchSelfTest(ws& detail) {
+    auto* sp = (StartPanel*)Panel_(Panel::Start);
+    auto r = [](const wchar_t* n, double score) { return Result{RKind::Setting, n, L"", n, score, L""}; };
+    auto at = [&] { return sp->sel >= 0 && sp->sel < (int)sp->rows.size() ? sp->rows[sp->sel].first.target : ws(); };
+    sp->results->visible = true; sp->local = {r(L"a", 50)}; sp->files.clear(); sp->net.clear(); sp->picked = false; sp->RenderResults(false);
+    sp->files = {r(L"b", 90)}; sp->RenderResults(true); ws follows = at();
+    sp->SearchKey(VK_DOWN); ws mine = at(); sp->files = {r(L"b", 90), r(L"c", 95)}; sp->RenderResults(true); ws stays = at();
+    sp->local.clear(); sp->files.clear(); sp->picked = false; sp->results->visible = false;
+    detail = L"after better results: " + follows + L", after an arrow key: " + mine + L" -> " + stays; return follows == L"b" && mine == L"a" && stays == L"a";
+}
 
 // dev: --perf <file> times what you wait for in Start: opening it (until its first frame is drawn), each search's instant part (apps, settings, run box,
 // drawn), and the file results arriving. Runs in a dev copy (DB3_DATA pointing at a copy of the real data), writes the numbers and quits.

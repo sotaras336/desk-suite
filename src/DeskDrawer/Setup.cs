@@ -47,7 +47,9 @@ public static class Setup
                 if (p.Id == Environment.ProcessId) continue;
                 string? path = null; try { path = p.MainModule?.FileName; } catch { }
                 if (!string.Equals(path, Exe, StringComparison.OrdinalIgnoreCase)) continue;
-                n++; if (p.WaitForExit(10000)) continue;
+                n++;
+                bool gone; while (!(gone = p.WaitForExit(10000)) && Jobs.IsBusy(p.Id)) { }   // copying or moving: never cut off
+                if (gone) continue;
                 p.Kill(); p.WaitForExit(3000);
             }
             catch { }
@@ -86,7 +88,8 @@ public static class Setup
     {
         if (MessageBoxW(IntPtr.Zero, "Remove DeskDrawer? Folders and Win+E will open in File Explorer again.", "DeskDrawer", 0x24 /*YESNO | QUESTION*/) != 6) return 1;
         try { DefaultApp.Set(false, Exe); } catch { }
-        Instance.HandOff(new[] { "--quit" }); StartAtSignIn(false);
+        try { PhoneAutoPlay.Set(false); } catch { }
+        Instance.HandOff(new[] { "--quit" }); StartAtSignIn(false); WaitForInstalledCopies();
         foreach (var l in new[] { Path.Combine(StartMenu, Name + ".lnk"), Path.Combine(Desktop, Name + ".lnk"), Path.Combine(StartMenu, "Uninstall " + Name + ".lnk"), Path.Combine(Desktop, "Dexplorer.lnk"), Path.Combine(StartMenu, "Dexplorer.lnk") })
             try { File.Delete(l); } catch { }
         try { File.WriteAllText(Path.Combine(Dir, UninstallMark), ""); } catch { }   // an install in the next 3 s deletes this, and the folder stays

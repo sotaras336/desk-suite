@@ -61,20 +61,28 @@ struct Json {
 // ---------- settings ----------
 struct Settings {
     std::vector<ws> taskbarPins; bool pinsImported = false;
+    bool winNumberKeys = true;   // Win+1..9 open the pinned apps (Win+Shift+number: a new window)
     bool winKeyOpensStart = true, mouseBridge = true; int edgeResistance = 2;
+    bool snapLayouts = false;   // DeskBar's own layout picker (drag to the top, Windows key + Z) instead of Windows' (snaplayouts.cpp)
     bool snapOnRelease = true, keepSizeRatio = true, rescueWindows = true, popupsFollowOwner = true;
     bool dmAutoMax = true, dmRestore = true, dmGameLock = true, dmButton = true, dmF11Borderless = true;
     int btLagMs = 200;         // "Also play": how far a Bluetooth output runs behind a wired one. Windows does not report it, so it is set by ear on the Sound page (mirror.cpp)
     bool bugReports = false;   // "Report a bug" notepad (bugreport.cpp): only turned on by DeskBar-Setup-Bugs.exe   // DeskMode, now inside DeskBar
     int dmMaxLaptopHz = 0, dmMaxMonitorHz = 0, dmMaxMode = 2, dmEasyHz = 60, dmEasyMonitorHz = 60, dmEasyMode = 0;   // dmEasyHz = the built-in screen's Go easy rate   // 0 Hz = the highest the screen offers; modes 0 recommended, 1 better, 2 best
     bool dmMaxSaverOff = true, dmEasySaverOn = true;
+    bool dmEasyUnplug = false, battRemind = false, dmStayAwake = false;   // Go easy by itself when the charger is unplugged; reminders at 80% and 20%
+    bool dmGamePresets = false, dmEvening = false; std::vector<ws> dmGames, dmSeenGames;   // presets per game, evening brightness + night light (gameevening.cpp)
+    int dmEveningFrom = 20 * 60, dmEveningTo = 7 * 60, dmEveningBright = 40;   // minutes after midnight; percent
     bool showMedia = true, showBatteryPercent = true;
     bool hoverMagnify = false;   // optional, off by default: app icons grow under the mouse with a liquid bounce
+    bool taskProgress = false;   // a bar on app buttons while the app downloads or copies (taskprogress.cpp)
+    bool notifDot = false;       // a dot on app buttons with a notification not yet seen (notifpanel.cpp)
     bool taskViewButton = false;   // a button next to Start that opens Windows' own Task view
     bool notifBell = false;   // the optional bell on the bar (off by default: no new icons)
     bool notifCentre = true;   // Win+N and the bell open DeskBar's own notifications centre (notifpanel.cpp); off: Windows' own
     bool clipHistory = true, clipWinV = true;   // clipboard history (clipboard.cpp) and Win+V opening it instead of Windows' own
     std::vector<ws> mirrorDevices;
+    bool soundFollow = false; ws soundDesk, soundAway;   // "Sound follows your desk" (sounddesk.cpp); the picks are "id<tab>name", empty = the one used there last
     std::vector<ws> quickFolders; bool foldersInit = false;
     std::vector<ws> startPins; bool startPinsInit = false, startPinsImported = false;   // imported: this PC's own Start pins were read once
     std::vector<ws> pinnedRecents, hiddenRecents;
@@ -101,7 +109,12 @@ const ThemeDef& CurrentTheme();
 D2D1_COLOR_F ShiftColor(D2D1_COLOR_F c, float dh, float dl);
 D2D1_COLOR_F FadeEnd(const ThemeDef& t, D2D1_COLOR_F c, float g, float dl);   // the far end of a fade of strength g (0-100) from c: toward t.fadeHue if set
 ws ThemeIdNow();
-ws SharedThemeRead(); void SharedThemeWrite(const ws& id);   // Desk 4.0: the suite's one theme, %LOCALAPPDATA%\Desk\theme.txt (deskapps.cpp)
+ws SharedThemeRead(); void SharedThemeWrite(const ws& id); void SharedThemeFirst(const ws& barSaved);   // Desk 4.0: the suite's one theme, %LOCALAPPDATA%\Desk\theme.txt (deskapps.cpp)
+#ifdef PINK
+constexpr const wchar_t* kDefaultTheme = L"pink";
+#else
+constexpr const wchar_t* kDefaultTheme = L"dark";   // what a PC with no colour chosen wears (DeskDrawer's and DeskTune's Theme.Default)
+#endif
 float ThemeGrad();                                  // >= 0: the custom colour's second hue (gradient), -1 = none
 inline bool ThemeIsGlass(const ThemeDef& t) { return t.kind == 3; }
 void SetTheme(const ws& id);

@@ -84,6 +84,19 @@ bool Answers(DWORD pid) {   // does any window of that process answer within 1.5
 }
 }
 
+// True = give up: more than 5 crashes in 3 minutes. A restart DeskBar asked for itself (a colour change, "Restart DeskBar") is not one of them.
+bool CrashLoop(std::vector<uint64_t>& crashes, uint64_t now, DWORD code, bool killed) {
+    if (!killed && code == kExitRestart) return false;
+    crashes.push_back(now); std::erase_if(crashes, [&](uint64_t t) { return now - t > 180000; });
+    return crashes.size() > 5;
+}
+
+// True = DeskBar meant to go: the supervisor goes too. Everything else brings it back (CrashLoop stops it repeating).
+bool SupervisorLeaves(DWORD code, bool killed, bool shuttingDown) {
+    if (killed) return false;
+    return code == kExitQuit || code == 0x40010004 || code == 0xC000026B || shuttingDown;   // the two codes: Windows ending us at sign-out / shutdown
+}
+
 int RunSupervisor() {
     HANDLE mtx = CreateMutexW(nullptr, TRUE, L"DB3.Supervisor");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {   // a DeskBar is already up: fine if it is this one, but an older copy from elsewhere is stopped and replaced
@@ -113,11 +126,9 @@ int RunSupervisor() {
         }
         DWORD code = 0; WaitForSingleObject(pi.hProcess, 3000); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
         g_standStop = true; standin.join(); CloseHandle(g_ready);
-        if (code == 0 && !killed) return 0;       // quit on purpose
-        if (!killed && (code == 0x40010004 || code == 0xC000026B)) return 0;   // Windows is signing out / shutting down (it ends us, and any process started then dies at DLL init): not a crash, don't restart or count it
+        if (SupervisorLeaves(code, killed, GetSystemMetrics(SM_SHUTTINGDOWN) != 0)) { Log(L"supervisor: DeskBar quit or Windows is signing out (%lx), leaving too", code); Sleep(150); return 0; }   // the sleep: the line is written by another thread
         Log(L"supervisor: DeskBar exited with %lu, restarting", code);
-        uint64_t now = Now(); crashes.push_back(now); std::erase_if(crashes, [&](uint64_t t) { return now - t > 180000; });
-        if (crashes.size() > 5) {   // crashing over and over: give the user their Windows taskbar back instead of looping
+        if (CrashLoop(crashes, Now(), code, killed)) {   // crashing over and over: give the user their Windows taskbar back instead of looping
             ws rc = L"\"" + ws(exe) + L"\" --restore"; STARTUPINFOW s2{sizeof s2}; PROCESS_INFORMATION p2{};
             if (CreateProcessW(nullptr, rc.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s2, &p2)) { WaitForSingleObject(p2.hProcess, 5000); CloseHandle(p2.hProcess); CloseHandle(p2.hThread); }
             return 1;

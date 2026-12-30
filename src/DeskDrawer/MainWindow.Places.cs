@@ -30,6 +30,7 @@ public partial class MainWindow
     /// The rows of the Recycle Bin or of a Network place, read on a thread of their own (a network can take many seconds; the window stays alive and says "Loading…").
     private void LoadPlace(string path, CancellationTokenSource cts, Action<List<FileEntry>, string?> done)
     {
+        IntPtr owner = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         Task.Run(() =>
         {
             var list = new List<FileEntry>(); string? error = null;
@@ -38,13 +39,28 @@ public partial class MainWindow
                 if (Places.IsBin(path))
                     foreach (var r in Places.BinItems()) list.Add(new FileEntry(r.Key, r.Name, r.IsDir, r.Size, r.Deleted, false) { Origin = r.From });   // "Date modified" shows when it was deleted; the Folder column where it came from
                 else
-                    foreach (var (name, p, dir) in Places.Network(path)) list.Add(new FileEntry(p, name, dir, 0, DateTime.MinValue, false));
+                    foreach (var (name, p, dir) in NetworkRows(path, owner, cts.Token)) list.Add(new FileEntry(p, name, dir, 0, DateTime.MinValue, false));
                 list.Sort(Compare);
             }
             catch (Exception ex) { error = ex.Message; }
             if (cts.IsCancellationRequested) return;
             Dispatcher.BeginInvoke(() => done(list, error));
         });
+    }
+
+    /// A computer that shows nothing may just want a sign-in: Windows' own box asks (only if the computer does), then it is read again.
+    private static List<(string Name, string Path, bool IsDir)> NetworkRows(string path, IntPtr owner, CancellationToken cancel)
+    {
+        bool computer = path != Places.NetTag;
+        try { var first = Places.Network(path); if (first.Count > 0 || !computer) return first; }
+        catch when (computer) { }
+        if (!cancel.IsCancellationRequested)
+        {
+            using var done = new ManualResetEventSlim();
+            SignIn.OnSta(() => { try { SignIn.Connect(owner, path[Places.NetTag.Length..] + @"\IPC$"); } catch { } done.Set(); });
+            done.Wait();
+        }
+        return Places.Network(path);
     }
 
     /// Right-click in the Recycle Bin or on the Network: only what works there.
@@ -72,6 +88,7 @@ public partial class MainWindow
             }
             it.Add(MI("Refresh", "", ReloadActive, "F5"));
         }
+        it.Add(new Separator()); it.Add(MI("Properties", "", ShowProperties, "Alt+Enter"));
         m.PlacementTarget = List; m.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint; m.IsOpen = true;
     }
 
@@ -80,13 +97,18 @@ public partial class MainWindow
     {
         var sel = Sel(); if (!InBin || sel.Count == 0) return;
         var keys = sel.Select(x => x.FullPath).ToList(); string what = sel.Count == 1 ? "“" + sel[0].Name + "”" : $"{sel.Count:N0} items";
-        RunOp(() => Places.Restore(keys) > 0, null, null, () => Flash("Restored " + what));
+        RunOp(() =>
+        {
+            int n = Places.Restore(keys);
+            if (n < keys.Count) ShellOps.LastError = n == 0 ? "Nothing was restored" : $"Restored {n:N0} of {keys.Count:N0}. The others are still in the Recycle Bin";
+            return n == keys.Count;
+        }, null, null, () => Flash("Restored " + what));
     }
 
     private void EmptyBin()
     {
         var h = Hwnd;
-        RunOp(() => Places.Empty(h), null, null, () => Flash("The Recycle Bin is empty"));
+        RunOp(() => { bool ok = Places.Empty(h); if (!ok && !_closeWhenIdle) ShellOps.LastError ??= "The Recycle Bin was not emptied"; return ok; }, null, null, () => Flash("The Recycle Bin is empty"));
     }
 
     /// The sidebar's top-level entries that can be unpinned, by tag, and the names typed in the address bar for them.

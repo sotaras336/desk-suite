@@ -105,13 +105,19 @@ public partial class MainWindow
             Head("\uEC50", "DeskDrawer", "Files and folders. Changes apply right away.");
             var a = Card("Instead of File Explorer");
             Switch(a, "", "Open folders with DeskDrawer", "Folders, drives and Win+E open here. Off gives them back to File Explorer.", DefaultApp.IsOn, v => SetDefault(v));
+            Switch(a, "", "Also for apps that start File Explorer", "Some apps, like CurseForge, start Explorer themselves. DeskDrawer stops that helper and opens the folder. Turns itself off if an antivirus objects.", _settings.CatchExplorer,
+                v => { _settings.CatchExplorer = v; _settings.Save(); });
             Switch(a, "", "Answer other apps' Open and Save", "When Word, Chrome or any app asks where to open or save, DeskDrawer answers instead of Windows' window.", _settings.TakeOverDialogs,
                 v => { _settings.TakeOverDialogs = v; DialogSwitch.TakeOver = v; _settings.Save(); });
             var c = Card("What you see");
             Switch(c, "", "Show hidden items", "Hidden and system files are listed, dimmed. Ctrl+H flips it from any folder.", _settings.ShowHidden, v => { if (v != _settings.ShowHidden) ToggleHidden(); });
+            Switch(c, "\uE73A", "Tick boxes on items", "A box on each item, to pick several by tapping without Ctrl or Shift.", _settings.TickBoxes, v => { if (v != _settings.TickBoxes) ToggleTickBoxes(); });
+            Switch(c, "\uE753", "OneDrive marks", "A small mark on files in OneDrive: online only, on this PC, always kept, syncing.", _settings.CloudMarks, v => { if (v != _settings.CloudMarks) ToggleCloudMarks(); });
             var b = Card("Opening");
             Switch(b, "", "Keep ready in the background", "Closing the window keeps DeskDrawer out of sight, so the next folder opens in about half a second. Uses some memory.", _settings.KeepReady,
-                v => { _settings.KeepReady = v; _settings.Save(); Setup.StartAtSignIn(v); });
+                v => { _settings.KeepReady = v; _settings.Save(); Setup.StartAtSignIn(v); ApplyPhoneSetting(keepChanged: true); });
+            Switch(b, "\uE8EA", "Open when a phone is plugged in", "The phone shows here once it is unlocked and set to File transfer. Needs Keep ready in the background.", _settings.OpenPhone,
+                v => { _settings.OpenPhone = v; _settings.Save(); ApplyPhoneSetting(); });
             var sc = Card("Scrolling");
             RowBase(sc, "", "Scrolling speed", "How far a turn of the wheel or a touchpad swipe moves the folder.", null);
             double[] speeds = { 0.4, 0.7, 1, 1.5 }; string[] names = { "Slower", "Slow", "Normal", "Fast" };
@@ -163,7 +169,7 @@ public partial class MainWindow
             foreach (var t in Theme.All)
             {
                 var th = t; bool on = Theme.Current.Id == th.Id;
-                var dot = t.Kind == 1 ? Color.FromRgb(0x1A, 0x1A, 0x1A) : t.Kind == 2 ? Color.FromRgb(0xF2, 0xF2, 0xF2) : t.Kind == 3 ? Color.FromArgb(0x90, 0x9A, 0xA4, 0xB4) : Theme.ColFor(t, 0x1167C4);
+                var dot = t.Id == "dark" ? Theme.ColFor(t, 0x4CC2FF) : t.Id == "light" ? Theme.ColFor(t, 0x1167C4) : t.Kind == 1 ? Color.FromRgb(0x1A, 0x1A, 0x1A) : t.Kind == 2 ? Color.FromRgb(0xF2, 0xF2, 0xF2) : t.Kind == 3 ? Color.FromArgb(0x90, 0x9A, 0xA4, 0xB4) : Theme.ColFor(t, 0x1167C4);
                 void Pick() { SetTheme(th.Id); go(shown); }
                 var sw = new TapBorder { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Margin = new Thickness(0, 0, 10, 8), Background = new SolidColorBrush(dot), BorderBrush = on ? Brushes.White : Rgb(0xFFFFFF, 0x30), BorderThickness = new Thickness(on ? 3 : 1), Cursor = Cursors.Hand, ToolTip = th.Name };
                 sw.MouseLeftButtonUp += (_, _) => Pick();
@@ -200,7 +206,7 @@ public partial class MainWindow
         // every setting by name, with a few extra words people might type
         var find = new (int Page, string Title, string Words)[] {
             (0, "Colours", "color theme accent dark light pink blue black white glass"),
-            (1, "Open folders with DeskDrawer", "explorer default win e"), (1, "Answer other apps' Open and Save", "dialog file picker save as"), (1, "Show hidden items", "system files"),
+            (1, "Open folders with DeskDrawer", "explorer default win e"), (1, "Also for apps that start File Explorer", "curseforge antivirus open folder"), (1, "Answer other apps' Open and Save", "dialog file picker save as"), (1, "Show hidden items", "system files"), (1, "Tick boxes on items", "checkbox touch select several"), (1, "OneDrive marks", "cloud status badge icons online only sync"),
             (1, "Keep ready in the background", "fast memory startup"), (1, "Scrolling speed", "wheel touchpad"), (1, "Use the graphics card", "gpu smooth"),
             (2, "Put everything back", "undo restore"), (2, "Unlock services", "administrator admin"), (3, "Look for updates once a day", "update version"), (4, "Report a bug", "problem feedback form") };
 

@@ -106,7 +106,7 @@ public static class OpenWithApps
         Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice")?.GetValue("ProgId") != null;
 
     /// Opens the file with the app (on the shell thread). With always: Windows' own MakeDefault, the call its dialog uses. Returns a sentence to show, or null when all went well.
-    public static Task<string?> RunAsync(OpenChoice c, string path, bool always)
+    public static Task<string?> RunAsync(OpenChoice c, string path, bool always, bool run = true)
     {
         var tcs = new TaskCompletionSource<string?>();
         ShellMenu.Sta().BeginInvoke(() =>
@@ -115,6 +115,7 @@ public static class OpenWithApps
             try
             {
                 if (always && c.H!.MakeDefault(c.Ui) != 0) note = "Windows wouldn't set " + c.Ui + " as the default. Pick it in Settings > Default apps";
+                if (!run) { tcs.SetResult(note); return; }
                 var iidItem = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"); var bhid = new Guid("B8C0BD9F-ED24-455c-83E6-D5390C4FE8C4"); var iidData = new Guid("0000010E-0000-0000-C000-000000000046");
                 if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iidItem, out var item) != 0 || item.BindToHandler(IntPtr.Zero, ref bhid, ref iidData, out data) != 0) throw new InvalidOperationException("Can't read " + Path.GetFileName(path));
                 int hr = c.H!.CreateInvoker(data, out var inv) == 0 ? inv.Invoke() : c.H.Invoke(data);
@@ -129,21 +130,45 @@ public static class OpenWithApps
 
     /// Opens the file with an app picked from disk. With always, and no protected choice in the way, the type is pointed at it for this user only
     /// (HKCU, which Windows honours when there is no UserChoice); otherwise Settings > Default apps opens, since Windows lets nobody else change that.
-    public static string? RunExe(string exe, string path, bool always)
+    public static string? RunExe(string exe, string path, bool always, out Action? undo, bool run = true)
     {
+        undo = null;
         try
         {
-            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }; psi.ArgumentList.Add(path); Process.Start(psi)?.Dispose();
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }; psi.ArgumentList.Add(path); if (run) Process.Start(psi)?.Dispose();
             if (!always) return null;
             string ext = Path.GetExtension(path);
             if (HasUserChoice(ext)) { Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true }); return "Windows keeps your current choice for " + ext + ". Pick the app in Settings"; }
-            string id = "DeskDrawer.Open." + Path.GetFileNameWithoutExtension(exe);
-            using (var k = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{id}\shell\open\command")) k.SetValue("", $"\"{exe}\" \"%1\"");
-            using (var k = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}")) k.SetValue("", id);
+            undo = PointType(exe, ext, TypeDefaultIcon(ext));
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
-            return null;
+            return $"{ext} files now open with {Path.GetFileNameWithoutExtension(exe)}. Ctrl+Z puts it back";
         }
         catch (Exception ex) { return ex.Message; }
+    }
+
+    /// The icon the type's files have now, or null.
+    private static string? TypeDefaultIcon(string ext) =>
+        Registry.ClassesRoot.OpenSubKey(ext)?.GetValue("") is string now && now.Length > 0 ? Registry.ClassesRoot.OpenSubKey(now + @"\DefaultIcon")?.GetValue("") as string : null;
+
+    /// Points the type at the app for this user and returns how to take it back. The new entry keeps the type's icon (without one the files went blank).
+    internal static Action PointType(string exe, string ext, string? icon, string classes = @"Software\Classes")
+    {
+        var cu = Registry.CurrentUser; string id = "DeskDrawer.Open." + Path.GetFileNameWithoutExtension(exe) + ext;   // per type: each keeps its own icon
+        using (var k = cu.CreateSubKey($@"{classes}\{id}\shell\open\command")) k.SetValue("", $"\"{exe}\" \"%1\"");
+        using (var k = cu.CreateSubKey($@"{classes}\{id}\DefaultIcon")) k.SetValue("", string.IsNullOrEmpty(icon) ? $"\"{exe}\",0" : icon);
+        string? before; bool had;
+        using (var k = cu.OpenSubKey($@"{classes}\{ext}")) { had = k != null; before = k?.GetValue("") as string; }
+        using (var k = cu.CreateSubKey($@"{classes}\{ext}")) k.SetValue("", id);
+        return () =>
+        {
+            using (var k = cu.OpenSubKey($@"{classes}\{ext}", true))
+            {
+                if (k?.GetValue("") as string != id) return;   // changed again since: not ours to undo
+                if (before == null) k.DeleteValue("", false); else k.SetValue("", before);
+            }
+            if (!had) try { cu.DeleteSubKey($@"{classes}\{ext}", false); } catch (InvalidOperationException) { }   // it has subkeys by now: leave it
+            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        };
     }
 
     // ---------- every installed app, for the search box ----------
@@ -266,8 +291,12 @@ public sealed class OpenWithWindow : Window
         catch (Exception ex) { say(ex.Message); }
     }
 
-    internal OpenWithWindow(string path, List<OpenChoice> choices, Action<string> say)
+    private readonly bool _setOnly; private readonly Action? _done;
+
+    /// setOnly: choose the type's default app without opening the file (Properties > Change).
+    internal OpenWithWindow(string path, List<OpenChoice> choices, Action<string> say, bool setOnly = false, Action? done = null)
     {
+        _setOnly = setOnly; _done = done;
         _path = path; _ext = Path.GetExtension(path).ToLowerInvariant(); _choices = choices; _say = say;
         Title = "Open with"; Width = 460; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false; WindowStartupLocation = WindowStartupLocation.CenterOwner; SetResourceReference(BackgroundProperty, "MenuBg");
@@ -281,8 +310,8 @@ public sealed class OpenWithWindow : Window
         var tile = new Border { Width = 42, Height = 42, CornerRadius = new CornerRadius(12), HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(Color.FromArgb(0x1C, 255, 255, 255)), Child = new Image { Source = OpenWithApps.TypeIcon(path), Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
         head.Children.Add(tile);
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(titles, 1);
-        titles.Children.Add(Label("OPEN WITH", 11, "FgDim", FontWeights.SemiBold));
-        titles.Children.Add(Label(Path.GetFileName(path), 17, "Fg", FontWeights.SemiBold, new Thickness(0, 1, 0, 0)));
+        titles.Children.Add(Label(setOnly ? "DEFAULT APP FOR" : "OPEN WITH", 11, "FgDim", FontWeights.SemiBold));
+        titles.Children.Add(Label(setOnly ? _ext + " files" : Path.GetFileName(path), 17, "Fg", FontWeights.SemiBold, new Thickness(0, 1, 0, 0)));
         head.Children.Add(titles); root.Children.Add(head);
 
         _search = new TextBox { Style = (Style)FindResource("Field"), Height = 34, Margin = new Thickness(0), Padding = new Thickness(38, 0, 12, 0), FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center };
@@ -294,8 +323,9 @@ public sealed class OpenWithWindow : Window
         var foot = new Grid { Margin = new Thickness(0, 14, 0, 0) }; DockPanel.SetDock(foot, Dock.Bottom);
         _always = new CheckBox { Content = _ext.Length > 1 ? $"Always use this app for {_ext} files" : "Always use this app", VerticalAlignment = VerticalAlignment.Center, IsEnabled = _ext.Length > 1 };
         _always.SetResourceReference(ForegroundProperty, "Fg"); foot.Children.Add(_always);
+        if (setOnly) { Title = "Change default app"; _always.IsChecked = true; _always.Visibility = Visibility.Collapsed; }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(Button("Cancel", false, Close)); buttons.Children.Add(Button("Open", true, Go));
+        buttons.Children.Add(Button("Cancel", false, Close)); buttons.Children.Add(Button(setOnly ? "OK" : "Open", true, Go));
         foot.Children.Add(buttons); root.Children.Add(foot);
 
         _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 330, Content = _list, Margin = new Thickness(-6, 0, -6, 0), Padding = new Thickness(6, 0, 6, 0) };
@@ -392,10 +422,18 @@ public sealed class OpenWithWindow : Window
     {
         if (_sel < 0) return;
         bool always = _always.IsChecked == true; var it = _items[_sel]; Action<string> say = _say; string path = _path;
-        if (it.Choice != null) { Close(); if (await OpenWithApps.RunAsync(it.Choice, path, always) is { } note) say(note); return; }
-        if (it.Exe != null) { Close(); if (OpenWithApps.RunExe(it.Exe, path, always) is { } n) say(n); return; }
+        if (it.Choice != null) { Close(); if (await OpenWithApps.RunAsync(it.Choice, path, always, !_setOnly) is { } note) say(note); _done?.Invoke(); return; }
+        if (it.Exe != null) { Close(); Start(it.Exe); return; }
         var dlg = new Microsoft.Win32.OpenFileDialog { Title = "Choose an app to open " + Path.GetFileName(path), Filter = "Apps (*.exe)|*.exe", CheckFileExists = true };
         if (dlg.ShowDialog(this) != true) return;
-        Close(); if (OpenWithApps.RunExe(dlg.FileName, path, always) is { } m) say(m);
+        Close(); Start(dlg.FileName);
+
+        void Start(string exe)
+        {
+            var note = OpenWithApps.RunExe(exe, path, always, out var undo, !_setOnly);
+            if (undo != null && (Owner as MainWindow ?? Owner?.Owner as MainWindow) is { } m) m.PushUndo("default app for " + _ext + " files", _ => { undo(); return true; });
+            if (note != null) say(note);
+            _done?.Invoke();
+        }
     }
 }

@@ -19,6 +19,7 @@ struct Flyout : Wnd {
     bool keepOpen = false;                          // a modal dialog of ours is up: don't dismiss
     virtual float ContentHeight(float maxH);        // dip; default = measured
     virtual void Place(bool animate);
+    LRESULT Proc(UINT m, WPARAM w, LPARAM l) override;
     void Refit();   // the height follows the content again (a page that is taller or shorter), kept on the same spot at the bottom
 };
 Flyout* Panel_(Panel p);

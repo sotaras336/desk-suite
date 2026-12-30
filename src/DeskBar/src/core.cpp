@@ -252,21 +252,28 @@ static bool BoolOf(const Json* j, bool d) { return j && j->t == Json::Bool ? j->
 static void ApplySettings(const Json& j) {
     if (j.t != Json::Obj) return;
     S.taskbarPins = StrList(j.Find(L"TaskbarPins")); S.pinsImported = BoolOf(j.Find(L"PinsImported"), false);
-    S.winKeyOpensStart = BoolOf(j.Find(L"WinKeyOpensStart"), true); S.mouseBridge = BoolOf(j.Find(L"MouseBridge"), true);
+    S.winNumberKeys = BoolOf(j.Find(L"WinNumberKeys"), true); S.winKeyOpensStart = BoolOf(j.Find(L"WinKeyOpensStart"), true); S.mouseBridge = BoolOf(j.Find(L"MouseBridge"), true);
     if (auto p = j.Find(L"EdgeResistance")) if (p->t == Json::Num) S.edgeResistance = (int)p->n;
     for (auto [k, v] : std::initializer_list<std::pair<const wchar_t*, int*>>{{L"DmMaxLaptopHz", &S.dmMaxLaptopHz}, {L"DmMaxMonitorHz", &S.dmMaxMonitorHz}, {L"DmMaxMode", &S.dmMaxMode}, {L"DmEasyHz", &S.dmEasyHz}, {L"DmEasyMode", &S.dmEasyMode}})
         if (auto p = j.Find(k)) if (p->t == Json::Num) *v = (int)p->n;
     { auto p = j.Find(L"DmEasyMonitorHz"); S.dmEasyMonitorHz = p && p->t == Json::Num ? (int)p->n : S.dmEasyHz; }   // older settings had one Go easy rate for every screen
     S.dmMaxSaverOff = BoolOf(j.Find(L"DmMaxSaverOff"), true); S.dmEasySaverOn = BoolOf(j.Find(L"DmEasySaverOn"), true);
-    S.snapOnRelease = BoolOf(j.Find(L"SnapOnRelease"), true); S.keepSizeRatio = BoolOf(j.Find(L"KeepSizeRatio"), true);
+    S.dmEasyUnplug = BoolOf(j.Find(L"DmEasyUnplug"), false); S.dmStayAwake = BoolOf(j.Find(L"DmStayAwake"), false); S.battRemind = BoolOf(j.Find(L"BatteryReminders"), false);
+    S.dmGamePresets = BoolOf(j.Find(L"DmGamePresets"), false); S.dmEvening = BoolOf(j.Find(L"DmEvening"), false); S.dmGames = StrList(j.Find(L"DmGames")); S.dmSeenGames = StrList(j.Find(L"DmSeenGames"));
+    for (auto [k, v] : std::initializer_list<std::pair<const wchar_t*, int*>>{{L"DmEveningFrom", &S.dmEveningFrom}, {L"DmEveningTo", &S.dmEveningTo}, {L"DmEveningBright", &S.dmEveningBright}}) if (auto p = j.Find(k)) if (p->t == Json::Num) *v = (int)p->n;
+    S.snapOnRelease = BoolOf(j.Find(L"SnapOnRelease"), true); S.snapLayouts = BoolOf(j.Find(L"SnapLayouts"), false); S.keepSizeRatio = BoolOf(j.Find(L"KeepSizeRatio"), true);
     S.rescueWindows = BoolOf(j.Find(L"RescueWindows"), true); S.popupsFollowOwner = BoolOf(j.Find(L"PopupsFollowOwner"), true); S.dmAutoMax = BoolOf(j.Find(L"DmAutoMax"), true); S.dmRestore = BoolOf(j.Find(L"DmRestore"), true); S.dmGameLock = BoolOf(j.Find(L"DmGameLock"), true); S.dmF11Borderless = BoolOf(j.Find(L"DmF11Borderless"), true); S.dmButton = BoolOf(j.Find(L"DmButton"), true); S.showMedia = BoolOf(j.Find(L"ShowMedia"), true);
     S.showBatteryPercent = BoolOf(j.Find(L"ShowBatteryPercent"), true);
     S.hoverMagnify = BoolOf(j.Find(L"HoverMagnify"), false);
+    S.taskProgress = BoolOf(j.Find(L"TaskProgress"), false); S.notifDot = BoolOf(j.Find(L"NotifDot"), false);
     S.taskViewButton = BoolOf(j.Find(L"TaskViewButton"), false); S.notifCentre = BoolOf(j.Find(L"NotifCentre"), true); S.notifBell = BoolOf(j.Find(L"NotifBell"), false); S.clipHistory = BoolOf(j.Find(L"ClipHistory"), true); S.clipWinV = BoolOf(j.Find(L"ClipWinV"), true);
     S.widgets = StrList(j.Find(L"Widgets"));
     S.updateCheck = BoolOf(j.Find(L"UpdateCheck"), true); S.bugReports = BoolOf(j.Find(L"BugReports"), false); if (auto p = j.Find(L"BtLagMs")) if (p->t == Json::Num) S.btLagMs = std::clamp((int)p->n, 0, 500); if (auto p = j.Find(L"UpdateLast")) if (p->t == Json::Num) S.updateLast = p->n;
     if (auto p = j.Find(L"UpdateKnown")) if (p->t == Json::Str) S.updateKnown = p->s;
     S.mirrorDevices = StrList(j.Find(L"MirrorDevices"));
+    S.soundFollow = BoolOf(j.Find(L"SoundFollowsDesk"), false);
+    if (auto p = j.Find(L"SoundAtDesk")) if (p->t == Json::Str) S.soundDesk = p->s;
+    if (auto p = j.Find(L"SoundAway")) if (p->t == Json::Str) S.soundAway = p->s;
     S.quickFolders = StrList(j.Find(L"QuickFolders")); S.foldersInit = BoolOf(j.Find(L"FoldersInit"), !S.quickFolders.empty());
     S.startPins = StrList(j.Find(L"StartPins")); S.startPinsInit = BoolOf(j.Find(L"StartPinsInit"), !S.startPins.empty()); S.startPinsImported = BoolOf(j.Find(L"StartPinsImported"), false);
     S.pinnedRecents = StrList(j.Find(L"PinnedRecents")); S.hiddenRecents = StrList(j.Find(L"HiddenRecents"));
@@ -299,17 +306,24 @@ void LoadSettings() {
         else if (ReadSettingsFile(bak, j)) { ApplySettings(j); Log(L"settings.json was missing: the copy from the save before is used"); g_setRecovered = true; }
     }
     WIN32_FILE_ATTRIBUTE_DATA d{}; if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) g_setStamp = ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32) | d.ftLastWriteTime.dwLowDateTime;
+    SharedThemeFirst(S.theme);   // nothing ever chosen: Windows' app mode, once, before the first window (deskapps.cpp)
+    if (ThemeIdNow().empty()) { if (ws shared = SharedThemeRead(); !shared.empty()) S.theme = shared; SetTheme(S.theme); }
 }
 void SaveSettingsNow() {
     Json j = Json::O();
     j.Set(L"TaskbarPins", ListJ(S.taskbarPins)); j.Set(L"PinsImported", Json::B(S.pinsImported));
-    j.Set(L"WinKeyOpensStart", Json::B(S.winKeyOpensStart)); j.Set(L"MouseBridge", Json::B(S.mouseBridge)); j.Set(L"EdgeResistance", Json::N(S.edgeResistance));
-    j.Set(L"SnapOnRelease", Json::B(S.snapOnRelease)); j.Set(L"KeepSizeRatio", Json::B(S.keepSizeRatio)); j.Set(L"RescueWindows", Json::B(S.rescueWindows)); j.Set(L"DmAutoMax", Json::B(S.dmAutoMax)); j.Set(L"DmRestore", Json::B(S.dmRestore)); j.Set(L"DmGameLock", Json::B(S.dmGameLock)); j.Set(L"DmF11Borderless", Json::B(S.dmF11Borderless)); j.Set(L"DmButton", Json::B(S.dmButton)); j.Set(L"DmMaxLaptopHz", Json::N(S.dmMaxLaptopHz)); j.Set(L"DmMaxMonitorHz", Json::N(S.dmMaxMonitorHz)); j.Set(L"DmMaxMode", Json::N(S.dmMaxMode)); j.Set(L"DmEasyHz", Json::N(S.dmEasyHz)); j.Set(L"DmEasyMonitorHz", Json::N(S.dmEasyMonitorHz)); j.Set(L"DmEasyMode", Json::N(S.dmEasyMode)); j.Set(L"DmMaxSaverOff", Json::B(S.dmMaxSaverOff)); j.Set(L"DmEasySaverOn", Json::B(S.dmEasySaverOn)); j.Set(L"PopupsFollowOwner", Json::B(S.popupsFollowOwner));
+    j.Set(L"WinNumberKeys", Json::B(S.winNumberKeys)); j.Set(L"WinKeyOpensStart", Json::B(S.winKeyOpensStart)); j.Set(L"MouseBridge", Json::B(S.mouseBridge)); j.Set(L"EdgeResistance", Json::N(S.edgeResistance));
+    j.Set(L"SnapOnRelease", Json::B(S.snapOnRelease)); j.Set(L"SnapLayouts", Json::B(S.snapLayouts)); j.Set(L"KeepSizeRatio", Json::B(S.keepSizeRatio)); j.Set(L"RescueWindows", Json::B(S.rescueWindows)); j.Set(L"DmAutoMax", Json::B(S.dmAutoMax)); j.Set(L"DmRestore", Json::B(S.dmRestore)); j.Set(L"DmGameLock", Json::B(S.dmGameLock)); j.Set(L"DmF11Borderless", Json::B(S.dmF11Borderless)); j.Set(L"DmButton", Json::B(S.dmButton)); j.Set(L"DmMaxLaptopHz", Json::N(S.dmMaxLaptopHz)); j.Set(L"DmMaxMonitorHz", Json::N(S.dmMaxMonitorHz)); j.Set(L"DmMaxMode", Json::N(S.dmMaxMode)); j.Set(L"DmEasyHz", Json::N(S.dmEasyHz)); j.Set(L"DmEasyMonitorHz", Json::N(S.dmEasyMonitorHz)); j.Set(L"DmEasyMode", Json::N(S.dmEasyMode)); j.Set(L"DmMaxSaverOff", Json::B(S.dmMaxSaverOff)); j.Set(L"DmEasySaverOn", Json::B(S.dmEasySaverOn)); j.Set(L"PopupsFollowOwner", Json::B(S.popupsFollowOwner));
     j.Set(L"ShowMedia", Json::B(S.showMedia)); j.Set(L"ShowBatteryPercent", Json::B(S.showBatteryPercent));
+    j.Set(L"DmEasyUnplug", Json::B(S.dmEasyUnplug)); j.Set(L"DmStayAwake", Json::B(S.dmStayAwake)); j.Set(L"BatteryReminders", Json::B(S.battRemind));
+    j.Set(L"DmGamePresets", Json::B(S.dmGamePresets)); j.Set(L"DmEvening", Json::B(S.dmEvening)); j.Set(L"DmGames", ListJ(S.dmGames)); j.Set(L"DmSeenGames", ListJ(S.dmSeenGames));
+    j.Set(L"DmEveningFrom", Json::N(S.dmEveningFrom)); j.Set(L"DmEveningTo", Json::N(S.dmEveningTo)); j.Set(L"DmEveningBright", Json::N(S.dmEveningBright));
     j.Set(L"HoverMagnify", Json::B(S.hoverMagnify));
+    j.Set(L"TaskProgress", Json::B(S.taskProgress)); j.Set(L"NotifDot", Json::B(S.notifDot));
     j.Set(L"TaskViewButton", Json::B(S.taskViewButton)); j.Set(L"NotifCentre", Json::B(S.notifCentre)); j.Set(L"NotifBell", Json::B(S.notifBell)); j.Set(L"ClipHistory", Json::B(S.clipHistory)); j.Set(L"ClipWinV", Json::B(S.clipWinV));
     j.Set(L"Widgets", ListJ(S.widgets)); j.Set(L"UpdateCheck", Json::B(S.updateCheck)); j.Set(L"BugReports", Json::B(S.bugReports)); j.Set(L"BtLagMs", Json::N(S.btLagMs)); j.Set(L"UpdateLast", Json::N(S.updateLast)); j.Set(L"UpdateKnown", Json::S(S.updateKnown));
     j.Set(L"MirrorDevices", ListJ(S.mirrorDevices));
+    j.Set(L"SoundFollowsDesk", Json::B(S.soundFollow)); j.Set(L"SoundAtDesk", Json::S(S.soundDesk)); j.Set(L"SoundAway", Json::S(S.soundAway));
     j.Set(L"QuickFolders", ListJ(S.quickFolders)); j.Set(L"FoldersInit", Json::B(S.foldersInit));
     j.Set(L"StartPins", ListJ(S.startPins)); j.Set(L"StartPinsInit", Json::B(S.startPinsInit)); j.Set(L"StartPinsImported", Json::B(S.startPinsImported));
     j.Set(L"PinnedRecents", ListJ(S.pinnedRecents)); j.Set(L"HiddenRecents", ListJ(S.hiddenRecents));
@@ -348,6 +362,7 @@ const ThemeDef kThemes[] = {
     {L"pink", L"Pink", 336, true, 0}, {L"blue", L"Blue", -1, false, 0}, {L"purple", L"Purple", 268, false, 0}, {L"teal", L"Teal", 176, false, 0},
     {L"green", L"Green", 140, false, 0}, {L"orange", L"Orange", 26, false, 0}, {L"red", L"Red", 354, false, 0},
     {L"black", L"Black", -1, false, 1}, {L"white", L"White", -1, false, 2}, {L"glass", L"Glass", -1, false, 3},
+    {L"dark", L"Dark", 250, false, 0, 1, 0.06f, 0, 223}, {L"light", L"Light", 212, false, 2},   // dark = "custom:250:54:100:6:0:223"; light = White with very light blue backgrounds (kind 2 with a hue)
 };
 const int kThemeCount = (int)(sizeof kThemes / sizeof kThemes[0]);
 #ifdef PINK
@@ -377,7 +392,8 @@ static ThemeDef g_dm; static float g_dmGrad = -1; static bool g_dmSet = false;
 void SetDeskModeTheme(const ws& id) { if (id.empty()) { g_dmSet = false; return; } g_dm = ParseTheme(id, g_dmGrad); g_dmSet = true; }   // no colour of its own (no theme files yet): DeskMode wears the bar's, not the default
 const ThemeDef& DeskModeTheme() { return g_dmSet ? g_dm : *g_theme; }
 float DeskModeGrad() { return g_dmSet ? g_dmGrad : g_grad; }
-static ThemeDef ParseTheme(const ws& id, float& g_grad) {
+static ThemeDef ParseTheme(const ws& given, float& g_grad) {
+    const ws id = given.empty() ? ws(kDefaultTheme) : given;   // nothing chosen yet
     g_grad = -1;
     bool isCustom = id.size() > 7 && !_wcsnicmp(id.c_str(), L"custom:", 7);
     ws name = id; size_t cp = id.find(L':');   // a ready-made colour with a fade: "blue:40"
@@ -404,6 +420,7 @@ static ThemeDef ParseTheme(const ws& id, float& g_grad) {
         custom.hue = fmodf(fmodf(p[0], 360) + 360, 360); custom.sat = std::clamp(p[2], 0.f, 100.f) / 100; custom.val = std::clamp(p[3], 0.f, 100.f) / 100;
         custom.softness = std::clamp(p[4], 0.f, 100.f) / 100; custom.fadeHue = p[5] < 0 ? -1.f : fmodf(p[5], 360); d = &custom;
     }
+    if (EqI(d->id, L"dark") && g_grad < 0) g_grad = 54;   // the Dark colour comes with its fade
     return *d;
 }
 ThemeDef ThemeFromId(const ws& id, float& grad) { return ParseTheme(id, grad); }   // for the self-test: what an id means, without wearing it
@@ -415,6 +432,7 @@ D2D1_COLOR_F ColFor(const ThemeDef& t, uint32_t rgb, int a) {
         auto hsl = [&](float hh, float ss, float ll) { float q = ll < .5f ? ll * (1 + ss) : ll + ss - ll * ss, p = 2 * ll - q, x = hh / 360; r = Hue2(p, q, x + 1.f / 3); g = Hue2(p, q, x); b = Hue2(p, q, x - 1.f / 3); };
         if (white && rgb == 0xFFFFFF) grey(0x1B / 255.f);          // text and highlights: white -> near black
         else if (white && rgb == 0x000000) grey(1.f);              // text on accent fills: black -> white
+        else if (white && t.hue >= 0 && ((blue && l < 0.5f) || (s < 0.1f && l < 0.2f))) hsl(t.hue, 1.f, 1 - l * 0.16f);   // Light: White's backgrounds (DeskMode's and Settings' near-black too) in very light blue
         else if (blue && l < 0.5f) { grey(white ? 1 - l * 0.3f : l * (t.kind == 3 ? 0.3f : 0.5f)); if (t.kind == 3) al *= 0.24f; }   // glass: mostly the blurred wallpaper (its colour shows through), a faint dark veil keeps white text readable   // backgrounds
         else if (blue && white) hsl(h, s, l * 0.72f);               // accents need contrast on a light bar
         else if (white && s < 0.1f && l < 0.35f) grey(1 - l);       // dark grey tooltips and menus

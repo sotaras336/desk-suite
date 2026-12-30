@@ -108,12 +108,6 @@ bool OpenClip(HWND h) { for (int i = 0; i < 10; i++) { if (OpenClipboard(h)) ret
 constexpr UINT_PTR kReadTimer = 1; constexpr UINT kQuietMs = 500;
 int g_busyTries = 0; std::atomic<int> g_reads{0};
 ws OwnerExe() { ws owner; if (HWND o = GetClipboardOwner()) { DWORD pid = 0; GetWindowThreadProcessId(o, &pid); if (pid) owner = ExePathOfPid(pid); } return owner; }
-ws FormatList() {   // what the app put on the clipboard; asking does not open it
-    UINT f[48]; UINT n = 0; if (!GetUpdatedClipboardFormats(f, 48, &n)) return L"?";
-    ws s; wchar_t nm[64];
-    for (UINT i = 0; i < n && s.size() < 300; i++) { if (i) s += L','; if (f[i] >= 0xC000 && GetClipboardFormatNameW(f[i], nm, 64)) s += nm; else s += Fmt(L"%u", f[i]); }
-    return s;
-}
 enum class Read { Done, Busy };
 Read ReadNow(HWND h) {
     g_reads++;
@@ -122,13 +116,11 @@ Read ReadNow(HWND h) {
     static UINT fExclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"), fIgnore = RegisterClipboardFormatW(L"Clipboard Viewer Ignore"),
                 fInclude = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     ws owner = OwnerExe(), whoS = owner.empty() ? ws(L"?") : StemOf(owner);
-    auto skip = [&](const wchar_t* why) { Log(L"clip read seq=%lu %s: skipped, %s (not opened)", seq, whoS.c_str(), why); return Read::Done; };
     ClipFlags f; f.exclude = IsClipboardFormatAvailable(fExclude) != FALSE; f.viewerIgnore = IsClipboardFormatAvailable(fIgnore) != FALSE;
-    if (f.exclude || f.viewerIgnore) return skip(L"marked private");
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return skip(L"no text");
-    if (ClipIsPasswordApp(owner)) return skip(L"from a password manager");
+    if (f.exclude || f.viewerIgnore) return Read::Done;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return Read::Done;
+    if (ClipIsPasswordApp(owner)) return Read::Done;
     if (!OpenClipboard(h)) { Log(L"clip read seq=%lu %s: busy, open failed (%lu)", seq, whoS.c_str(), GetLastError()); return Read::Busy; }
-    auto t0 = std::chrono::steady_clock::now();
     if (GetClipboardSequenceNumber() != seq) { CloseClipboard(); Log(L"clip read seq=%lu %s: changed while opening, later", seq, whoS.c_str()); return Read::Busy; }
     ws text;
     if (IsClipboardFormatAvailable(fInclude)) if (HANDLE d = GetClipboardData(fInclude)) { if (auto* p = (DWORD*)GlobalLock(d)) { if (GlobalSize(d) >= sizeof(DWORD)) f.canInclude = (int)*p; GlobalUnlock(d); } }
@@ -136,9 +128,7 @@ Read ReadNow(HWND h) {
         if (auto* p = (const wchar_t*)GlobalLock(d)) { size_t cap = GlobalSize(d) / sizeof(wchar_t), n = 0; while (n < cap && n <= kClipMaxChars && p[n]) n++; if (n <= kClipMaxChars) text.assign(p, n); GlobalUnlock(d); }
     }
     CloseClipboard();
-    double heldMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ws why = ClipSkipReason(f, owner, text);
-    Log(L"clip read seq=%lu %s: opened, held %.1f ms, %u chars%s%s", seq, whoS.c_str(), heldMs, (unsigned)text.size(), why.empty() ? L"" : L", skipped: ", why.c_str());
     if (!why.empty()) return Read::Done;
     UiPost([text] { LoadPinsOnce(); if (g_clips.Add(text, (uint64_t)time(nullptr))) Changed(); });
     return Read::Done;
@@ -146,7 +136,6 @@ Read ReadNow(HWND h) {
 LRESULT CALLBACK ListenProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_CLIPBOARDUPDATE) {   // never read here: wait until the clipboard has been quiet a moment (a burst of updates = one read)
         DWORD seq = GetClipboardSequenceNumber();
-        if (seq != g_ownSeq.load()) { ws owner = OwnerExe(); Log(L"clip update seq=%lu %s [%s]", seq, owner.empty() ? L"?" : StemOf(owner).c_str(), FormatList().c_str()); }
         g_busyTries = 0; SetTimer(h, kReadTimer, kQuietMs, nullptr); return 0;
     }
     if (m == WM_TIMER && w == kReadTimer) {

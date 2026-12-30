@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -54,6 +55,12 @@ public static class ShellMenu
         [PreserveSig] int HandleMenuMsg2(uint msg, IntPtr wp, IntPtr lp, out IntPtr result);
     }
 
+    [DllImport("shell32.dll")] private static extern int SHGetDesktopFolder(out IShellFolder desktop);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEFCONTEXTMENU { public IntPtr hwnd, pcmcb, pidlFolder, psf; public uint cidl; public IntPtr apidl, punkAssociationInfo; public uint cKeys; public IntPtr aKeys; }
+    [DllImport("shell32.dll")] private static extern int SHCreateDefaultContextMenu(ref DEFCONTEXTMENU menu, ref Guid riid, out IntPtr ppv);
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] private static extern int AssocQueryKeyW(int flags, int key, string assoc, string? extra, out IntPtr hkey);
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHParseDisplayName(string name, IntPtr bc, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);
     [DllImport("shell32.dll")] private static extern int SHBindToParent(IntPtr pidl, ref Guid riid, out IntPtr ppv, out IntPtr pidlLast);
     [DllImport("ole32.dll")] private static extern void CoTaskMemFree(IntPtr p);
@@ -93,31 +100,76 @@ public static class ShellMenu
     internal sealed class Bound : IDisposable
     {
         public IContextMenu Menu = null!; public IContextMenu2? Menu2; public IContextMenu3? Menu3;
+        public string Folder = "";   // the first file's folder: where commands run
         private readonly List<IntPtr> _pidls = new();
+        private readonly List<Microsoft.Win32.RegistryKey> _keys = new();
         public static Bound? Create(IReadOnlyList<string> paths, IntPtr owner)
         {
             if (paths.Count == 0) return null;
-            var b = new Bound(); var children = new List<IntPtr>(); IShellFolder? folder = null; string? parent = null;
+            var b = new Bound(); var children = new List<IntPtr>(); IShellFolder? folder = null;
+            b.Folder = System.IO.Path.GetDirectoryName(paths[0].TrimEnd('\\')) ?? paths[0];
+            bool oneFolder = paths.All(p => string.Equals(System.IO.Path.GetDirectoryName(p.TrimEnd('\\')) ?? p, b.Folder, StringComparison.OrdinalIgnoreCase));
             try
             {
                 foreach (var p in paths)
                 {
-                    string dir = System.IO.Path.GetDirectoryName(p.TrimEnd('\\')) ?? p; parent ??= dir; if (!string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase)) continue;   // one parent folder per menu
                     if (SHParseDisplayName(p, IntPtr.Zero, out var pidl, 0, out _) != 0) continue; b._pidls.Add(pidl);
+                    if (!oneFolder) continue;
                     var iid = IID_IShellFolder;
                     if (SHBindToParent(pidl, ref iid, out var ppv, out var last) != 0) continue;
                     folder ??= (IShellFolder)Marshal.GetObjectForIUnknown(ppv); Marshal.Release(ppv); children.Add(last);
                 }
-                if (folder == null || children.Count == 0) { b.Dispose(); return null; }
-                var cmIid = IID_IContextMenu;
-                if (folder.GetUIObjectOf(owner, (uint)children.Count, children.ToArray(), ref cmIid, IntPtr.Zero, out var cm) != 0 || cm == IntPtr.Zero) { b.Dispose(); return null; }
+                var cmIid = IID_IContextMenu; IntPtr cm;
+                if (!oneFolder) cm = b.AcrossFolders(paths, owner, cmIid);
+                else if (folder == null || children.Count == 0 || folder.GetUIObjectOf(owner, (uint)children.Count, children.ToArray(), ref cmIid, IntPtr.Zero, out cm) != 0) cm = IntPtr.Zero;
+                if (cm == IntPtr.Zero) { b.Dispose(); return null; }
                 var obj = Marshal.GetObjectForIUnknown(cm); Marshal.Release(cm);
                 b.Menu = (IContextMenu)obj; b.Menu2 = obj as IContextMenu2; b.Menu3 = obj as IContextMenu3;
                 return b;
             }
             catch { b.Dispose(); return null; }
         }
-        public void Dispose() { foreach (var p in _pidls) CoTaskMemFree(p); _pidls.Clear(); }
+        /// Files from several folders (search results): no one folder holds them, so the menu is made from their whole paths and the registry keys of what they are.
+        private IntPtr AcrossFolders(IReadOnlyList<string> paths, IntPtr owner, Guid cmIid)
+        {
+            if (_pidls.Count == 0 || SHGetDesktopFolder(out var desktop) != 0) return IntPtr.Zero;
+            _keys.AddRange(ClassKeys(paths));
+            var handles = _keys.Select(k => k.Handle.DangerousGetHandle()).ToArray();
+            var keys = GCHandle.Alloc(handles, GCHandleType.Pinned); var items = GCHandle.Alloc(_pidls.ToArray(), GCHandleType.Pinned);
+            var psf = Marshal.GetComInterfaceForObject(desktop, typeof(IShellFolder));
+            try
+            {
+                var d = new DEFCONTEXTMENU { hwnd = owner, psf = psf, cidl = (uint)_pidls.Count, apidl = items.AddrOfPinnedObject(), cKeys = (uint)handles.Length, aKeys = keys.AddrOfPinnedObject() };
+                return SHCreateDefaultContextMenu(ref d, ref cmIid, out var cm) == 0 ? cm : IntPtr.Zero;
+            }
+            finally { Marshal.Release(psf); items.Free(); keys.Free(); }
+        }
+        public void Dispose() { foreach (var p in _pidls) CoTaskMemFree(p); _pidls.Clear(); foreach (var k in _keys) k.Dispose(); _keys.Clear(); }
+    }
+
+    /// The registry keys whose commands apply to all of these, most specific first: folders, one kind of file, or any files.
+    internal static List<Microsoft.Win32.RegistryKey> ClassKeys(IReadOnlyList<string> paths)
+    {
+        var keys = new List<Microsoft.Win32.RegistryKey>();
+        void Add(string name) { if (Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(name) is { } k) keys.Add(k); }
+        int dirs = paths.Count(System.IO.Directory.Exists);
+        if (dirs == paths.Count) { Add("Directory"); Add("Folder"); }
+        else if (dirs == 0)
+        {
+            var kinds = paths.Select(p => System.IO.Path.GetExtension(p).ToLowerInvariant()).Distinct().ToList();
+            if (kinds.Count == 1 && kinds[0].Length > 1)
+            {
+                // the program that opens this kind (Open, Edit, Print), following the user's own choice
+                if (AssocQueryKeyW(0, 1 /*ASSOCKEY_CLASS*/, kinds[0], null, out var h) == 0)
+                    keys.Add(Microsoft.Win32.RegistryKey.FromHandle(new Microsoft.Win32.SafeHandles.SafeRegistryHandle(h, true)));
+                Add(@"SystemFileAssociations\" + kinds[0]);
+                using var ext = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(kinds[0]);
+                if (ext?.GetValue("PerceivedType") is string seen) Add(@"SystemFileAssociations\" + seen);
+            }
+            Add("*");
+        }
+        Add("AllFilesystemObjects");
+        return keys;
     }
 
     // ---------- the shell's menu as data, so DeskDrawer can draw it in its own theme ----------
@@ -145,7 +197,10 @@ public static class ShellMenu
             void Go()
             {
                 var info = new CMINVOKECOMMANDINFOEX { fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE, hwnd = Owner, lpVerb = (IntPtr)(id - 1), lpVerbW = (IntPtr)(id - 1), nShow = 1, ptInvoke = new POINT { X = x, Y = y } };
-                info.cbSize = Marshal.SizeOf(info); B.Menu.InvokeCommand(ref info);
+                info.cbSize = Marshal.SizeOf(info);
+                info.lpDirectory = Marshal.StringToHGlobalAnsi(B.Folder); info.lpDirectoryW = Marshal.StringToHGlobalUni(B.Folder);
+                try { B.Menu.InvokeCommand(ref info); }
+                finally { Marshal.FreeHGlobal(info.lpDirectory); Marshal.FreeHGlobal(info.lpDirectoryW); }
             }
             if (Home == null) { Go(); return; }
             Home.BeginInvoke(() => { try { Go(); } catch (Exception ex) { failed?.Invoke(ex); } });   // a command that shows a dialog must not freeze DeskDrawer
@@ -172,6 +227,9 @@ public static class ShellMenu
         }
     }
 
+    /// The menu thread never came back (a hung add-in): leave it where it is, so the next menu gets a thread of its own.
+    internal static void Abandon() { lock (_staLock) _sta = null; }
+
     public static Task<Session?> OpenAsync(IntPtr owner, IReadOnlyList<string> paths, bool extended)
     {
         var d = Sta(); var tcs = new TaskCompletionSource<Session?>();
@@ -196,6 +254,42 @@ public static class ShellMenu
         }
         catch { }
     });
+
+    // The text file's entries are not every file's: each kind (".exe", ".iso", ".jpg") has its own, read once from an empty file of that kind.
+    // The value is null while the read is waiting its turn.
+    private static readonly ConcurrentDictionary<string, List<ShellEntry>?> _kinds = new(StringComparer.OrdinalIgnoreCase);
+
+    /// The entries for this extension, or null when not read yet (asking puts it in the queue).
+    internal static List<ShellEntry>? KindSample(string ext)
+    {
+        if (ext.Length > 16) return null;   // not a file type, just a dot in a long name
+        if (!_kinds.TryAdd(ext, null)) return _kinds[ext];
+        // Background priority: a pick waits behind one read at most
+        Sta().BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            try { using var s = Open(IntPtr.Zero, new[] { SampleFile(ext) }, false); _kinds[ext] = s?.Items; } catch { }
+        });
+        return null;
+    }
+
+    /// Reads the kinds in a folder just listed, so they are there before anyone right-clicks.
+    internal static void Prefetch(IEnumerable<string> names)
+    {
+        foreach (var ext in names.Select(n => System.IO.Path.GetExtension(n).ToLowerInvariant()).Distinct()) KindSample(ext);
+    }
+
+    private static string SampleFile(string ext)
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DeskDrawer menu sample"), file = System.IO.Path.Combine(dir, "sample" + ext);
+        System.IO.Directory.CreateDirectory(dir);
+        if (System.IO.File.Exists(file)) return file;
+        if (ext == ".lnk")   // an empty .lnk has no entries at all: most shortcuts point at a program
+        {
+            dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!; var lnk = sh.CreateShortcut(file); lnk.TargetPath = SampleFile(".exe"); lnk.Save();
+        }
+        else System.IO.File.WriteAllBytes(file, Array.Empty<byte>());
+        return file;
+    }
 
     /// The entry with this name ("Send to", "Viber"). The last one of a name wins: OneDrive adds a "Share" of its own above Windows'.
     internal static ShellEntry? Find(List<ShellEntry> items, IReadOnlyList<string> names)

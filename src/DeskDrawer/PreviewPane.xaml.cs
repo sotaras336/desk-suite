@@ -68,7 +68,8 @@ public partial class PreviewPane : UserControl
         var f = sel[0];
         TitleText.Text = f.Name; Subtitle.Text = f.TypeText;
         Row("Type", f.TypeText); Row("Size", f.SizeText); Row("Modified", f.ModifiedText); Row("Location", Path.GetDirectoryName(f.FullPath) ?? "");
-        if (!f.IsDir && TextExt.Contains(f.Ext.Length > 0 ? f.Ext : f.Name))
+        bool online = !f.IsDir && Cloud.IsOnlineOnly(f.FullPath);   // nothing below may open such a file: that downloads it
+        if (!f.IsDir && !online && TextExt.Contains(f.Ext.Length > 0 ? f.Ext : f.Name))
         {
             PicCard.Visibility = Visibility.Collapsed; TextCard.Visibility = Visibility.Visible; Body.Text = "Loading…";
             Task.Run(() =>
@@ -81,7 +82,8 @@ public partial class PreviewPane : UserControl
         }
 
         PicCard.Visibility = Visibility.Visible; TextCard.Visibility = Visibility.Collapsed; Pic.Source = null; PicHint.Text = "Loading…"; PicHint.Visibility = Visibility.Visible;
-        string path = f.FullPath; bool image = !f.IsDir && ImageExt.Contains(f.Ext), dir = f.IsDir;
+        if (online) Row("OneDrive", "Online only");
+        string path = f.FullPath; bool image = !f.IsDir && !online && ImageExt.Contains(f.Ext), dir = f.IsDir;
         Thumbs.OnSta(() =>
         {
             if (v != _version) return;   // each step below can take seconds on a slow disk, so none starts for a selection that is gone

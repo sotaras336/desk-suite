@@ -38,10 +38,11 @@ public partial class MainWindow : Window
     {
         _pick = pick; PrewarmDrives();
         InitializeComponent();
+        ((System.Collections.Specialized.INotifyCollectionChanged)List.Items).CollectionChanged += (_, _) => ThumbsSoon();   // filtering, re-sorting, grouping: different files are on screen, without any scrolling
         DrivesChanged += OnDrivesChanged; Closed += (_, _) => DrivesChanged -= OnDrivesChanged; Closed += (_, _) => StopWatchingForRemoval();
         Wheel.Speed = _settings.ScrollSpeed; Wheel.Attach(HomePane); Tree.Loaded += (_, _) => { if (FindScroll(Tree) is { } ts) Wheel.Attach(ts); };   // scroll by the wheel's own movement (a touchpad flew)
         HomePane.PreviewMouseLeftButtonUp += (_, _) => _cardClickAt = Environment.TickCount64;   // a click on a card of Home / This PC / Quick access / Recent: see SwallowCardContinuation
-        BuildCommandBar(); Activated += (_, _) => { UpdateCommands(); SyncCut(); };   // the clipboard may have changed while we were in the background
+        BuildCommandBar(); InitFilterBar(); Activated += (_, _) => { UpdateCommands(); SyncCut(); };   // the clipboard may have changed while we were in the background
         _grid = (GridView)List.View; _rowsPanel = List.ItemsPanel;
         _iconSize = _settings.IconSize; _zoom = 1; _groupBy = _settings.GroupBy;   // zoom now steps through the views instead of scaling
         SetViewMode(App.ForcedView ?? _settings.ViewMode); ApplyZoom(); 
@@ -57,19 +58,20 @@ public partial class MainWindow : Window
         List.AddHandler(GridViewColumnHeader.ClickEvent, new RoutedEventHandler(Header_Click));
         _previewTimer.Tick += (_, _) => { _previewTimer.Stop(); UpdatePreview(); };
         SetPreview(App.SnapshotFile != null);   // the preview pane starts closed; Alt+P or View opens it
-        SourceInitialized += (_, _) => { if (App.Background && _pick == null) Cloak(true); ApplyChrome(); HwndSource.FromHwnd(Hwnd)!.AddHook(CaptionHook); OnStateChanged(); };
+        SourceInitialized += (_, _) => { if (App.Background && _pick == null) Cloak(true); ApplyChrome(); HwndSource.FromHwnd(Hwnd)!.AddHook(CaptionHook); HearPhones(); OnStateChanged(); };
         if (App.Background && _pick == null) { ShowActivated = false; _maxAfterWarmUp = WindowState == WindowState.Maximized; WindowState = WindowState.Normal; ContentRendered += WarmedUp; }   // WPF refuses a maximised window that doesn't take the focus
         StateChanged += (_, _) => { if (_pick != null && WindowState == WindowState.Minimized) { WindowState = WindowState.Normal; return; } OnStateChanged(); };   // something outside minimised a picker anyway: never leave it as a strip
         Loaded += (_, _) => { if (App.SnapshotFile == null && App.UiTest == null && _pick == null) ScreenFit.Apply(this); };   // sized above from the MAIN screen: keep it inside the screen it actually opened on
         DpiChanged += (_, _) => ThumbsSoon();   // moved to a screen with other scaling: pictures at that screen's sharpness, not stretched
         MouseMove += (_, _) => MaxBtn.Tag = null;   // back in the client area: no longer over the (hit-test) maximise button
         List.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(ThumbsAfterScroll)); Loaded += (_, _) => { Start(); PhoneEdit.CleanOnce(); ShellNew.Preload(); ShellMenu.WarmUp(); _ = OpenWithApps.IndexAsync(); };
-        Closing += (_, e) => { if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } };
+        Closing += (_, e) => { if (_pick == null || Result == null) KeepTypedName(); if (_pick != null) { e.Cancel = PickClosing(); return; }   /* a picker window: nothing of yours is saved, and it really closes */ SaveSession(); if (App.Resident && _settings.KeepReady && !App.Quitting) { e.Cancel = true; GoToBackground(); } else if (HoldForJobs()) e.Cancel = true; else if (!App.Resident) HandOverPhoneEdits(); };
         PreviewKeyDown += Window_PreviewKeyDown;
         PreviewMouseDown += (_, e) => { if (e.ChangedButton == MouseButton.XButton1) { GoBack(); e.Handled = true; } else if (e.ChangedButton == MouseButton.XButton2) { GoForward(); e.Handled = true; } };   // the mouse's back / forward buttons
         _reload.Tick += (_, _) => { _reload.Stop(); RefreshActive(); };
         BuildTree();
         if (_pick != null) PickInit();
+        InitColumnWidths(); InitTicks();   // after PickInit: it decides whether several items can be picked
     }
 
     // Cached: the shell operations ask for the owner window from a worker thread, and WPF refuses WindowInteropHelper.Handle off the UI thread
@@ -132,8 +134,9 @@ public partial class MainWindow : Window
     private IntPtr CaptionHook(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
         const int WM_NCHITTEST = 0x84, WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONUP = 0xA2, HTMAXBUTTON = 9, WM_MOUSEACTIVATE = 0x21, WM_CAPTURECHANGED = 0x215, WM_LBUTTONUP = 0x202;
-        if (msg == 0x219 /*WM_DEVICECHANGE*/ && w.ToInt64() is 0x8000 or 0x8004 /*a disk arrived or left*/) RereadDrives();
-        if (msg == 0x219 && w.ToInt64() is 0x8001 /*may I remove it?*/ or 0x8004) DriveLeaving(l);   // MainWindow.Removal.cs
+        if (msg == 0x219 /*WM_DEVICECHANGE*/ && w.ToInt64() is 0x8000 or 0x8004 /*a disk arrived or left*/ && !(l != IntPtr.Zero && Marshal.ReadInt32(l, 4) == 5 /*a phone notice: SyncTreePhones rereads*/)) { if (l != IntPtr.Zero && Marshal.ReadInt32(l, 4) == 2 /*a volume*/) CardSlots.Moved((uint)Marshal.ReadInt32(l, 12), w.ToInt64() == 0x8000); CardSlots.CheckAll(); RereadDrives(); }
+        if (msg == 0x219 && (w.ToInt64() is 0x8001 /*may I remove it?*/ or 0x8004 || w.ToInt64() == 0x8006 && VolumeLock(l))) DriveLeaving(l);   // MainWindow.Removal.cs
+        if (msg == 0x219 && w.ToInt64() is 0x8000 or 0x8004) PhoneDevice(l, w.ToInt64() == 0x8000);   // MainWindow.Phone.cs
         if (msg == 0x112 /*WM_SYSCOMMAND*/ && _pick != null && (w.ToInt64() & 0xFFF0) == 0xF020 /*SC_MINIMIZE*/) { handled = true; return IntPtr.Zero; }   // a picker is never minimised (see PickInit)
         if (msg == WM_MOUSEACTIVATE) { if (OnMouseActivate(l, out var answer)) { handled = true; return answer; } }   // see MainWindow.DragBehind.cs
         else if (msg == WM_LBUTTONUP && _lazyPress) Dispatcher.BeginInvoke(() => EndLazyPress(true));   // after WPF has handled the release itself; a release WPF never routes (no capture) still ends the press
@@ -170,7 +173,6 @@ public partial class MainWindow : Window
         {
             var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             t.Tick += (_, _) => { t.Stop();
-                if (App.SplitFolder != null) { SetSplit(true); if (_partner != null) NavigateTab(_partner, App.SplitFolder, push: true); }
                 if (App.SelectName != null && _tab.Entries?.FirstOrDefault(x => x.Name == App.SelectName) is { } sn) { List.SelectedItems.Clear(); List.SelectedItems.Add(sn); }
                 if (App.ShowMenu) { if (_tab.Entries is { Count: > 0 } && !App.BgMenu) { List.SelectedItems.Clear(); List.SelectedItems.Add(_tab.Entries[0]); } ShowMenu(); } var t2 = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) }; t2.Tick += (_, _) => { t2.Stop(); Snapshot(App.SnapshotFile); Application.Current.Shutdown(); }; t2.Start(); };
             t.Start();
@@ -197,6 +199,18 @@ public partial class MainWindow : Window
         if (partner >= 0) RestoreSplit(partner);
     }
 
+    private bool _closeWhenIdle;
+
+    /// Closing the only window of this process would end it, and a copy or zip with it: the window stays (hidden; in sight for a zip, whose progress is here) until the job is done.
+    private bool HoldForJobs()
+    {
+        if (!Jobs.Busy || Application.Current.Windows.OfType<MainWindow>().Any(x => x != this && x._pick == null)) return false;
+        if (_zipCts != null) { Flash("Still working on the archive. Esc stops it, or close again when it is done"); return true; }
+        _closeWhenIdle = true; Hide();
+        Jobs.WhenIdle(() => { if (!_closeWhenIdle) return; _closeWhenIdle = false; Close(); });
+        return true;
+    }
+
     // ---------- kept ready in the background ----------
 
     /// Closing the window keeps DeskDrawer running out of sight, like File Explorer, so the next folder opens in about half a second instead of
@@ -204,7 +218,7 @@ public partial class MainWindow : Window
     private void GoToBackground()
     {
         Hide();
-        foreach (var t in _tabs) t.Cts?.Cancel();
+        foreach (var t in _tabs) { t.Cts?.Cancel(); t.Usage?.Stop(); }
         Thumbs.Request(Array.Empty<FileEntry>(), 0);   // drop the thumbnails still waiting for the closed folder
         SharedIndex.Release();   // the map of DeskBar's file list goes back to the system while we sleep
         SetSplit(false); _tabs.Clear(); _tab = new TabState();
@@ -285,19 +299,23 @@ public partial class MainWindow : Window
 
     private void Activate(TabState t)
     {
+        if (t != _tab) KeepTypedName();
         bool swap = SplitOn && t == _partner && _tabs.Contains(_tab);   // split view: picking the other side's tab makes that side the one you work on
         if (swap) { _partner = _tab; _activeRight = !_activeRight; }
         foreach (var x in _tabs) { x.IsActive = x == t; x.IsPartner = SplitOn && x == _partner; }
-        _tab = t; BindTab();
+        if (t != _tab) _armed = new();   // a filter waiting for words belongs to the tab it was chosen on
+        var was = _tab; _tab = t; BindTab();
         if (t.Stale) { t.Stale = false; if (t.Current != null && !t.Loading) { if (IsSearch(t.Current)) PruneSearch(t); else LoadTab(t); } }
+        else if (t != was) RefreshActive();   // only the folder on screen is watched: merge in what happened in this one meanwhile
         if (SplitOn) { LayoutPanes(); BindPeer(); }
     }
 
     private void CloseTab(TabState t)
     {
         if (_tabs.Count == 1) { Close(); return; }
+        if (t == _tab) KeepTypedName();
         if (SplitOn && (t == _tab || t == _partner)) { var keep = t == _tab ? _partner! : _tab; SetSplit(false); if (t == _tab) Activate(keep); }   // closing either side ends split view
-        int i = _tabs.IndexOf(t); t.Cts?.Cancel(); _tabs.Remove(t); if (t.Current != null) _closed.Push(t.Current);
+        int i = _tabs.IndexOf(t); t.Cts?.Cancel(); t.Usage?.Stop(); _tabs.Remove(t); if (t.Current != null) _closed.Push(t.Current);
         if (t == _tab) Activate(_tabs[Math.Min(i, _tabs.Count - 1)]);
     }
 
@@ -327,7 +345,7 @@ public partial class MainWindow : Window
     {
         ApplyFolderView();
         _binding = true;
-        if (!Address.IsKeyboardFocusWithin) Address.Text = _tab.Current ?? ""; BuildCrumbs();   /* not while you are typing in it: a refresh of the folder (files appearing) used to wipe what you typed */ ShowFolderColumn(InSearch || InBin); Search.Text = _tab.Filter; SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!Address.IsKeyboardFocusWithin) Address.Text = _tab.Current ?? ""; BuildCrumbs();   /* not while you are typing in it: a refresh of the folder (files appearing) used to wipe what you typed */ ShowUsageColumns(false); ShowFolderColumn(InSearch || InBin); ShowUsageColumns(InUsage); if (Search.Text.Trim() != _tab.Filter) Search.Text = _tab.Filter; SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         List.ItemsSource = _tab.View; _binding = false;
         UpdateNavButtons(); UpdateCommands();
         Title = _tab.Title + " - DeskDrawer";
@@ -346,13 +364,12 @@ public partial class MainWindow : Window
             ThumbsSoon();
             if (_tab.SelectAfterLoad.Count > 0)
             {
-                List.SelectedItems.Clear(); FileEntry? first = null;
-                foreach (var en in _tab.Entries) if (_tab.SelectAfterLoad.Contains(en.FullPath)) { List.SelectedItems.Add(en); first ??= en; }
-                _tab.SelectAfterLoad.Clear(); if (first != null) List.ScrollIntoView(first);
+                var want = _tab.Entries.Where(en => _tab.SelectAfterLoad.Contains(en.FullPath)).ToList(); SetSelected(List, want);
+                _tab.SelectAfterLoad.Clear(); if (want.Count > 0) List.ScrollIntoView(want[0]);
             }
             if (_tab.RenameAfterLoad is { } rp) { _tab.RenameAfterLoad = null; if (_tab.Entries.FirstOrDefault(x => string.Equals(x.FullPath, rp, StringComparison.OrdinalIgnoreCase)) is { } re) BeginRename(re); }
         }
-        ResetWatcher(); ShowSearchBar();
+        ResetWatcher(); ShowSearchBar(); UpdateFilterBar();
         bool home = InHome;
         HomePane.Visibility = home ? Visibility.Visible : Visibility.Collapsed; List.Visibility = home ? Visibility.Collapsed : Visibility.Visible;
         if (_previewOpen)   // nothing to preview on Home: give the cards the room, keep the setting
@@ -380,24 +397,34 @@ public partial class MainWindow : Window
     /// "search:<folder>?<words>": everything under <folder> whose name contains <words> (Enter in the filter box). '?' can't be in a path, so it splits safely.
     private const string SearchTag = "search:";
     private static bool IsSearch(string? p) => p?.StartsWith(SearchTag, StringComparison.Ordinal) == true;
-    private static (string Root, string Query) SearchParts(string p) { int q = p.IndexOf('?'); return (p[SearchTag.Length..q], p[(q + 1)..]); }
+    private static (string Root, string Query) SearchParts(string p) { int q = p.IndexOf('?'), f = p.IndexOf(SearchFilter.Mark); return (p[SearchTag.Length..q], f < 0 ? p[(q + 1)..] : p[(q + 1)..f]); }
     private bool InSearch => IsSearch(_tab.Current);
     /// Home and search results: not a real folder, so nothing can be pasted, created or dropped "here".
-    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p) || Mtp.Is(p) || Places.Is(p);   // a phone is not a folder on disk either (its own code below handles paste and drop)
+    private static bool IsVirtual(string? p) => IsPage(p) || IsSearch(p) || IsUsage(p) || Mtp.Is(p) || Places.Is(p);   // a phone is not a folder on disk either (its own code below handles paste and drop)
 
     private void NavigateTab(TabState tab, string path, bool push)
     {
+        if (_ask != null && !string.Equals(path, tab.Current, StringComparison.OrdinalIgnoreCase)) PickChose(_askEscape, sure: true);   // an app's question is about the folder you were in: going elsewhere says no
         if (SidebarAlias(path) is { } alias) path = alias;
         if (path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.TrimEnd('\\').IndexOf('\\', 2) < 0) path = Places.NetTag + path.TrimEnd('\\');   // \\NAME alone is a computer: its shares are listed, not opened as a folder
         if (!IsVirtual(path))
         {
             try { path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))); } catch { if (tab == _tab) FlashAddressError(); return; }
-            if (!Reach.Dir(path)) { if (tab == _tab) FlashAddressError(); return; }
+            if (!Reach.Dir(path))
+            {
+                // a locked drive or a network folder that wants a password: ask, then open it (unless the tab has moved on)
+                string? was = tab.Current; void Flash() { if (tab == _tab) FlashAddressError(); }
+                if (Reach.Silent(path) || !SignIn.Offer(this, path, () => { if (tab.Current == was) NavigateTab(tab, path, push); }, Flash)) Flash();
+                return;
+            }
         }
+        if (tab == _tab) KeepTypedName();
         if (push && tab.Current != null && !string.Equals(tab.Current, path, StringComparison.OrdinalIgnoreCase)) { tab.Back.Push(tab.Current); tab.Fwd.Clear(); }
+        if (!IsUsage(path) && tab.Usage is { Done: false }) { tab.Usage.Stop(); tab.Usage = null; }   // leaving a count that is still running stops it
+        _armed = new();
         tab.Current = path; tab.Filter = ""; tab.Kind = ""; tab.View = null; tab.Entries = null; tab.IconsRequested = false;
-        tab.Title = IsPage(path) ? Pages[path].Title : Places.Is(path) ? Places.Title(path) : IsSearch(path) ? "Search: " + SearchParts(path).Query : Mtp.Is(path) ? Mtp.Leaf(path) : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
-        string iconOf = IsSearch(path) ? SearchParts(path).Root : path;
+        tab.Title = IsPage(path) ? Pages[path].Title : Places.Is(path) ? Places.Title(path) : IsSearch(path) ? "Search: " + (SearchParts(path).Query is { Length: > 0 } sq ? sq : SearchFilter.Parse(path).Describe()) : IsUsage(path) ? "Disk space: " + UsageName(UsageDir(path)) : Mtp.Is(path) ? Mtp.Leaf(path) : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : path;
+        string iconOf = IsSearch(path) ? SearchParts(path).Root : IsUsage(path) ? UsageDir(path) : path;
         tab.Glyph = IsPage(path) ? Pages[path].Glyph : Places.Is(path) ? Places.Glyph(path) : "\uE8B7";
         tab.Icon = null; if (!IsPage(path) && !Places.Is(path)) IconCache.PathIcon(iconOf, true, ic => { if (tab.Current == path) tab.Icon = ic; });
         LoadTab(tab);
@@ -407,12 +434,12 @@ public partial class MainWindow : Window
     private void UpdateNavButtons()
     {
         BackBtn.IsEnabled = _tab.Back.Count > 0; ForwardBtn.IsEnabled = _tab.Fwd.Count > 0;
-        UpBtn.IsEnabled = _tab.Current != null && (Mtp.Is(_tab.Current) || Places.Parent(_tab.Current) != null || !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null);
+        UpBtn.IsEnabled = _tab.Current != null && (InUsage || Mtp.Is(_tab.Current) || Places.Parent(_tab.Current) != null || !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) != null);
     }
 
     private void GoBack() { if (_tab.Back.Count == 0 || _tab.Current == null) return; _tab.Fwd.Push(_tab.Current); Navigate(_tab.Back.Pop(), push: false); }
     private void GoForward() { if (_tab.Fwd.Count == 0 || _tab.Current == null) return; _tab.Back.Push(_tab.Current); Navigate(_tab.Fwd.Pop(), push: false); }
-    private void GoUp() { if (Mtp.Is(_tab.Current)) { Navigate(Mtp.Parent(_tab.Current!) ?? ThisPcTag); return; } if (Places.Parent(_tab.Current) is { } up) { Navigate(up); return; } if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
+    private void GoUp() { if (InUsage) { Navigate(Directory.GetParent(UsageDir(_tab.Current!)) is { } above ? UsageTag + above.FullName : ThisPcTag); return; } if (Mtp.Is(_tab.Current)) { Navigate(Mtp.Parent(_tab.Current!) ?? ThisPcTag); return; } if (Places.Parent(_tab.Current) is { } up) { Navigate(up); return; } if (_tab.Current != null && !IsVirtual(_tab.Current) && Directory.GetParent(_tab.Current) is { } parent) Navigate(parent.FullName); }
 
     private void Back_Click(object s, RoutedEventArgs e) => GoBack();
     private void Forward_Click(object s, RoutedEventArgs e) => GoForward();
@@ -441,7 +468,8 @@ public partial class MainWindow : Window
         else if (ctrl && key == Key.OemComma) ShowSettings();
         else if (ctrl && key == Key.N && !shift) OpenNewWindow();
         else if (ctrl && shift && key == Key.S) SideBySide();   // was Ctrl+Shift+2, which is also Large icons: that view could never be picked from the keyboard
-        else if (ctrl && key == Key.Z && Keyboard.FocusedElement is not TextBox) Undo();
+        else if (ctrl && !shift && key == Key.Z && Keyboard.FocusedElement is not TextBox) Undo();
+        else if (ctrl && !alt && (shift ? key == Key.Z : key == Key.Y) && Keyboard.FocusedElement is not TextBox) Redo();
         else if (ctrl && key is Key.OemPlus or Key.Add) Zoom(1);
         else if (ctrl && key is Key.OemMinus or Key.Subtract) Zoom(-1);
         else if (ctrl && !shift && key is Key.D0 or Key.NumPad0) Zoom(0);
@@ -488,8 +516,21 @@ public partial class MainWindow : Window
         if (IsSearch(p))
         {
             var (sroot, q) = SearchParts(p); string leaf = Path.GetFileName(sroot.TrimEnd('\\')), where = sroot == ThisPcTag ? "this PC" : leaf.Length > 0 ? leaf : sroot;
-            var back = new Button { Content = "Search results for “" + q + "” in " + where, Style = (Style)FindResource("Crumb"), ToolTip = "Back to " + sroot };
+            var back = new Button { Content = (q.Length > 0 ? "Search results for “" + q + "”" : "Search results: " + SearchFilter.Parse(p).Describe()) + " in " + where, Style = (Style)FindResource("Crumb"), ToolTip = "Back to " + sroot };
             back.Click += (_, _) => Navigate(sroot); Crumbs.Children.Add(back); return;
+        }
+        if (IsUsage(p))   // What's filling > C: > Users > ...
+        {
+            string full = UsageDir(p), drive = Path.GetPathRoot(full) ?? full, soFar = drive;
+            var steps = new List<(string Name, string Path)> { (drive.TrimEnd('\\'), drive) };
+            foreach (var seg in full[drive.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries)) { soFar = Path.Combine(soFar, seg); steps.Add((seg, soFar)); }
+            Crumbs.Children.Add(new Button { Content = "Disk space", Style = (Style)FindResource("Crumb"), IsHitTestVisible = false });
+            foreach (var (name, path) in steps)
+            {
+                Crumbs.Children.Add(new Button { Content = "\uE76C", Style = (Style)FindResource("CrumbArrow"), IsHitTestVisible = false });
+                var b = new Button { Content = name, Style = (Style)FindResource("Crumb"), ToolTip = path }; b.Click += (_, _) => Navigate(UsageTag + path); Crumbs.Children.Add(b);
+            }
+            Crumbs.Children.Add(new Border { Width = 64, Background = Brushes.Transparent }); Dispatcher.BeginInvoke(() => CrumbScroll.ScrollToRightEnd(), DispatcherPriority.Loaded); return;
         }
         if (Places.Is(p))   // Network > the computer, or the Recycle Bin
         {
@@ -556,7 +597,7 @@ public partial class MainWindow : Window
 
     // ---------- view menu: preview pane, hidden files, colour ----------
 
-    private void ToggleHidden() { _settings.ShowHidden = !_settings.ShowHidden; foreach (var t in _tabs) if (t.Current != null) LoadTab(t); Flash(_settings.ShowHidden ? "Showing hidden files" : "Hiding hidden files"); }
+    private void ToggleHidden() { KeepTypedName(); _settings.ShowHidden = !_settings.ShowHidden; foreach (var t in _tabs) if (t.Current != null) LoadTab(t); Flash(_settings.ShowHidden ? "Showing hidden files" : "Hiding hidden files"); }
 
     private void SetTheme(string id)
     {
@@ -590,6 +631,7 @@ public partial class MainWindow : Window
             List.ItemsPanel = (ItemsPanelTemplate)FindResource(mode == "List" ? "WrapV" : "WrapH");
             List.ItemTemplate = (DataTemplate)FindResource(mode switch { "List" => "ListTpl", "Tiles" => "TileTpl", _ => "IconTpl" });
         }
+        Resources["BadgePx"] = Math.Clamp(_iconSize / 5.0, 13, 34);
         Resources["IconPx"] = (double)_iconSize; Resources["IconCellW"] = (double)Math.Max(_iconSize + 30, 92);
         Resources["CellW"] = mode == "List" ? 270.0 : mode == "Tiles" ? 310.0 : (double)Math.Max(_iconSize + 30, 92) + 20; Resources["CellH"] = mode == "List" ? 34.0 : mode == "Tiles" ? 76.0 : _iconSize + 66.0;   // the equal cells of the virtual wrap panel
         ThumbsSoon();   // after the new layout exists: while zooming the pictures already there are just scaled; sharper ones are fetched once the zooming stops
@@ -601,12 +643,33 @@ public partial class MainWindow : Window
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX; int want = _viewMode == "Tiles" ? 48 : _iconSize;
         // Only what has a slot (the screen and two lines either side) and as much again around it: every photo of a 900-photo folder at once held ~130 MB of pictures nobody was looking at.
         // (It used to guess the screen from the scroll bar; right after a view switch that guess said "everything" and asked for all 3,783 pictures, again and again.)
+        if (List.Items.Groups != null) { GroupThumbs(Math.Min(256, (int)Math.Ceiling(want * dpi / 32.0) * 32)); return; }
         var shown = List.Items.OfType<FileEntry>().ToList(); int n = shown.Count;
         if (n == 0 || FindDesc<VirtualWrapPanel>(List) is not { LastIndex: >= 0 } vp) return;
         int first = vp.FirstIndex, count = vp.LastIndex - first + 1, from = Math.Max(0, first - count), to = Math.Min(n, vp.LastIndex + 1 + count);
         var keep = new HashSet<FileEntry>(shown.Skip(Math.Max(0, first - 2 * count)).Take(5 * count));
         foreach (var e in _tab.Entries) if (!keep.Contains(e)) e.DropThumb();
         Thumbs.Request(shown.GetRange(from, to - from), Math.Min(256, (int)Math.Ceiling(want * dpi / 32.0) * 32), first - from);
+    }
+
+    /// Grouped: each heading has its own panel holding all of its files, so the pictures asked for are those within a screen of what is visible.
+    private void GroupThumbs(int px)
+    {
+        double h = List.ActualHeight; var seen = new List<FileEntry>(); var near = new List<FileEntry>();
+        void Walk(DependencyObject d)
+        {
+            if (d is ListViewItem { IsVisible: true, DataContext: FileEntry e } row)
+            {
+                double y = row.TransformToAncestor(List).Transform(new Point()).Y;
+                if (y + row.ActualHeight > 0 && y < h) seen.Add(e); else if (y > -h && y < 2 * h) near.Add(e);
+                return;
+            }
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) Walk(VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(List); if (seen.Count == 0) return;
+        seen.AddRange(near); var keep = seen.ToHashSet();
+        foreach (var e in _tab.Entries!) if (!keep.Contains(e)) e.DropThumb();
+        Thumbs.Request(seen, px);
     }
 
     private System.Windows.Threading.DispatcherTimer? _thumbScroll;
@@ -694,7 +757,7 @@ public partial class MainWindow : Window
         if (_cut == null || _tab == null) return;
         int n = List.SelectedItems.Count; bool items = !InHome && !Places.Is(_tab.Current), here = !IsVirtual(_tab.Current);   // search results are real files; Home's pins are better left alone
         _cut.IsEnabled = _copy.IsEnabled = _share.IsEnabled = n > 0 && items; _delete.IsEnabled = n > 0 && (items || InBin);
-        _rename.IsEnabled = n == 1 && items; _new.IsEnabled = here;
+        _rename.IsEnabled = n == 1 && items; _new.IsEnabled = here || PhoneFolder(_tab.Current);
         _paste.IsEnabled = here && ShellOps.ReadClipboard() != null;
     }
 
@@ -714,6 +777,8 @@ public partial class MainWindow : Window
         m.Items.Add(MI("Preview pane", _previewOpen ? Check : "", () => SetPreview(!_previewOpen), "Alt+P"));
         if (_pick == null) m.Items.Add(MI("Split view", SplitOn ? Check : "", ToggleSplit, "Ctrl+\\"));   // two folders in this window (MainWindow.Split.cs)
         m.Items.Add(MI("Hidden items", _settings.ShowHidden ? Check : "", ToggleHidden, "Ctrl+H"));
+        m.Items.Add(MI("Tick boxes", _settings.TickBoxes ? Check : "", ToggleTickBoxes));
+        m.Items.Add(MI("OneDrive marks", _settings.CloudMarks ? Check : "", ToggleCloudMarks));
         m.Items.Add(new Separator());
         var color = MI("Color", "", () => { });
         foreach (var t in Theme.All) { var id = t.Id; color.Items.Add(MI(t.Name, t.Id == Theme.Current.Id ? Check : "", () => SetTheme(id))); }
@@ -738,9 +803,9 @@ public partial class MainWindow : Window
         var m = DropDown(anchor);
         m.Items.Add(MI("Select all", "", () => List.SelectAll(), "Ctrl+A"));
         m.Items.Add(MI("Select none", "", () => List.UnselectAll()));
-        m.Items.Add(MI("Invert selection", "", () => { var keep = Sel(); List.SelectAll(); foreach (var x in keep) List.SelectedItems.Remove(x); }));
+        m.Items.Add(MI("Invert selection", "", InvertSelection));
         m.Items.Add(new Separator());
-        m.Items.Add(MI("Copy path", "", () => { var p = Sel().Select(x => "\"" + x.FullPath + "\"").ToList(); if (p.Count == 0 && !InHome) p.Add("\"" + _tab.Current + "\""); try { Clipboard.SetText(string.Join("\r\n", p)); } catch { } }));
+        m.Items.Add(MI("Copy path", "", () => { var p = Sel().Select(x => "\"" + x.FullPath + "\"").ToList(); if (p.Count == 0 && !InHome) p.Add("\"" + HereFolder + "\""); try { Clipboard.SetText(string.Join("\r\n", p)); } catch { } }));
         m.Items.Add(MI("Open in new tab", "", () => NewTab(_tab.Current)));
         m.Items.Add(MI("Properties", "", ShowProperties, "Alt+Enter", enabled: !InHome || Sel().Count > 0));
         m.Items.Add(new Separator());
@@ -763,20 +828,30 @@ public partial class MainWindow : Window
 
     private async void UpdateNow()
     {
-        if (await Updater.UpdateNowAsync()) { App.Quitting = true; Application.Current.Shutdown(); }   // the setup that just started replaces this copy and opens the new one
+        if (await Updater.UpdateNowAsync()) App.QuitWhenIdle();   // the setup that just started replaces this copy and opens the new one
     }
 
     /// Windows' own share sheet, reached through the item's shell menu (its last "Share" entry; OneDrive adds a first one of its own).
-    private void ShareSelection()
+    private async void ShareSelection()
     {
         var paths = Sel().Select(x => x.FullPath).ToList(); if (paths.Count == 0) return;
+        // The menu loads every add-in, and a hung one (Google Drive's) froze the window here: so it is first built on the menu thread, which can be left waiting.
+        var probe = ShellMenu.OpenAsync(Hwnd, paths, false);
+        if (await Task.WhenAny(probe, Task.Delay(300)) != probe) Flash("Share…");
+        if (await Task.WhenAny(probe, Task.Delay(5000)) != probe)
+        {
+            Flash("Can't share: an add-in in Windows' menu isn't responding"); ShellMenu.Abandon();
+            _ = probe.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result?.Dispose(); });
+            return;
+        }
+        try { (await probe)?.Dispose(); } catch { }   // only asked whether it answers: the Share sheet is opened from the window's own thread, as before
         var session = ShellMenu.Open(Hwnd, paths, false); if (session == null) { Flash("Can't share this"); return; }
         uint? id = null;
         void Walk(List<ShellMenu.ShellEntry> list) { foreach (var e in list) { if (!e.Separator && string.Equals(e.Text, "Share", StringComparison.OrdinalIgnoreCase)) id = e.Id; if (e.Children != null) Walk(e.Children); } }
         Walk(session.Items);
         var at = PointToScreen(new Point(ActualWidth / 2, ActualHeight / 2));
         try { if (id is { } i) session.Invoke(i, (int)at.X, (int)at.Y); else Flash("Sharing isn't available for this"); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
         finally { Dispatcher.BeginInvoke(() => session.Dispose(), DispatcherPriority.Background); }
     }
 
@@ -797,8 +872,12 @@ public partial class MainWindow : Window
     private void Search_Changed(object s, TextChangedEventArgs e)
     {
         SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (_binding || _tab.View == null) return;
-        _tab.Filter = Search.Text.Trim(); ApplyFilter(_tab);
+        if (_binding) return;
+        UpdateFilterBar();
+        if (_tab.Searching && InSearch && SearchFilter.Parse(_tab.Current!).Any) _tab.SearchStop?.Cancel();   // a new keystroke: stop reading the disk for the old question
+        _tab.Filter = Search.Text.Trim();   // kept even with no list yet: the list arriving used to wipe the box
+        if (_tab.View == null) return;
+        ApplyFilter(_tab);
         UpdateStatus();
     }
 
@@ -831,26 +910,19 @@ public partial class MainWindow : Window
 
     private void LoadTab(TabState tab)
     {
-        tab.Cts?.Cancel(); var cts = tab.Cts = new CancellationTokenSource(); tab.Loading = true; tab.Error = null;
+        tab.Cts?.Cancel(); var cts = tab.Cts = new CancellationTokenSource(); tab.Loading = true; tab.Searching = false; tab.Error = null;
         string path = tab.Current!; bool showHidden = _settings.ShowHidden;
         if (path is RecentTag or ThisPcTag) { Done(new List<FileEntry>(), null); return; }   // these pages build their own content
         if (path == HomeTag || path == QuickTag) { Pinned.Read(pins => Task.Run(() => { var rows = PinRows(pins); Dispatcher.BeginInvoke(() => Done(rows, null)); })); return; }
         if (IsSearch(path)) { RunSearch(tab, path, showHidden, cts, Done); return; }
+        if (IsUsage(path)) { LoadUsage(tab, path, cts, Done); return; }   // MainWindow.Usage.cs
         if (Places.Is(path)) { LoadPlace(path, cts, Done); return; }   // the Recycle Bin and the Network (MainWindow.Places.cs)
         if (Mtp.Is(path))   // a phone: its own folder reader, and it may take a few seconds
         {
             Task.Run(() =>
             {
                 var list = new List<FileEntry>(); string? error = null;
-                try
-                {
-                    foreach (var it in Mtp.Read(path))
-                    {
-                        bool dot = it.Name.StartsWith('.'); if (dot && !showHidden) continue;
-                        list.Add(new FileEntry(path + "\\" + it.Name, it.Name, it.IsDir, it.Size, it.Modified, dot));
-                    }
-                    list.Sort(Compare);
-                }
+                try { list = PhoneRows(path, showHidden); }
                 catch (Exception ex) { error = ex.Message; }
                 if (cts.IsCancellationRequested) return;
                 Dispatcher.BeginInvoke(() => Done(list, error));
@@ -879,7 +951,7 @@ public partial class MainWindow : Window
         void Done(List<FileEntry> list, string? error)
         {
             if (cts.IsCancellationRequested) return;
-            tab.Loading = false; tab.Error = error; tab.Entries = list; tab.IconsRequested = false;
+            tab.Loading = false; tab.Error = error; tab.Entries = list; tab.IconsRequested = false; if (list != null) ShellMenu.Prefetch(list.Where(x => !x.IsDir).Select(x => x.Name));
             if (_cutPaths.Count > 0) foreach (var en in list) en.IsCut = _cutPaths.Contains(en.FullPath);
             var v = new ListCollectionView(list); tab.View = v; ApplyGrouping(tab); ApplyFilter(tab);
             Shown(tab);   // this side, or the other side of a split
@@ -902,6 +974,7 @@ public partial class MainWindow : Window
     private void ReloadActive()
     {
         if (Places.IsNet(_tab?.Current)) Places.ForgetNetwork();
+        if (IsUsage(_tab?.Current)) { _tab!.Usage?.Stop(); _tab.Usage = null; }   // F5: count again
         if (_tab.Current == null || (_tab.Entries?.Any(x => x.IsRenaming) ?? false)) return;
         foreach (var x in List.SelectedItems.Cast<FileEntry>()) _tab.SelectAfterLoad.Add(x.FullPath);
         LoadTab(_tab);
@@ -925,11 +998,12 @@ public partial class MainWindow : Window
     private void ResetWatcher()
     {
         var old = _watch; _watch = null; old?.Dispose();
-        string? path = _tab.Current; if (path == null || IsVirtual(path)) return;
+        string? path = _tab.Current; if (IsUsage(path)) WatchForRemoval(UsageDir(path!));   // ejected from outside: the disk view is left like a folder
+        if (path == null || IsVirtual(path)) return;
         try
         {
             // NOT checked with Directory.Exists first: on a network drive that has gone away that call blocks the window for many seconds. A folder that is not there throws here instead, at once.
-            var w = new FileSystemWatcher(path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size, InternalBufferSize = 64 * 1024 };
+            var w = new FileSystemWatcher(path) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | (Cloud.InRoot(path) ? NotifyFilters.Attributes : 0), InternalBufferSize = 64 * 1024 };
             FileSystemEventHandler h = (_, _) => Dispatcher.BeginInvoke(FolderChanged);
             w.Created += h; w.Deleted += h; w.Changed += h; w.Renamed += (_, _) => Dispatcher.BeginInvoke(FolderChanged);
             // Windows dropped changes (too many at once) or lost the folder (a drive unplugged, a share gone): the list may be out of date, so read it again and watch afresh.
@@ -968,14 +1042,15 @@ public partial class MainWindow : Window
     internal (int Added, int Removed, int Changed) MergeListing(TabState tab, List<FileEntry> fresh)
     {
         var entries = tab.Entries!; var old = new Dictionary<string, FileEntry>(StringComparer.OrdinalIgnoreCase); foreach (var e in entries) old[e.FullPath] = e;
-        var next = new List<FileEntry>(fresh.Count); var added = new List<FileEntry>(); var touchedDirs = new List<FileEntry>(); int changed = 0;
+        var next = new List<FileEntry>(fresh.Count); var added = new List<FileEntry>(); var touched = new HashSet<FileEntry>(); int changed = 0;
         foreach (var f in fresh)
         {
-            // the same item = same path, same kind, same spelling (a rename that only changes capitals is a new row: its Name is fixed)
-            if (old.TryGetValue(f.FullPath, out var o) && o.IsDir == f.IsDir && o.Name == f.Name) { old.Remove(f.FullPath); if (o.Update(f)) { changed++; if (o.IsDir) touchedDirs.Add(o); } next.Add(o); }
+            // the same item = same path, same kind, same spelling (a rename that only changes capitals is a new row)
+            if (old.TryGetValue(f.FullPath, out var o) && o.IsDir == f.IsDir && o.Name == f.Name && o.FullPath == f.FullPath) { old.Remove(f.FullPath); if (o.Update(f)) { changed++; touched.Add(o); } next.Add(o); }
             else { next.Add(f); added.Add(f); }
         }
         int removed = old.Count;
+        var isNew = added.ToHashSet(); DeskDrawer.Cloud.Refine(next.Where(e => !isNew.Contains(e) && (e.IsDir || touched.Contains(e) || e.Cloud != e.BaseCloud || e.Cloud >= CloudMark.Syncing)).ToList());   // sync states and folders change without the attributes saying so
         if (added.Count == 0 && removed == 0 && changed == 0 && tab.SelectAfterLoad.Count == 0) return (0, 0, 0);
         bool structure = added.Count > 0 || removed > 0;
         if (structure) { entries.Clear(); entries.AddRange(next); }
@@ -985,16 +1060,16 @@ public partial class MainWindow : Window
         // selection and the scroll position stay. A change that only alters a cell (a growing download, sorted by name) needs no re-sort at all: the cell updates itself.
         if (structure || (changed > 0 && (_sortKey is "Size" or "Modified" || _groupBy.Length > 0))) tab.View!.Refresh();
         if (added.Count > 0) IconCache.Request(added);
-        var dirs = added.Where(x => x.IsDir).Concat(touchedDirs).ToList();
-        if (dirs.Count > 0) FolderSizes.Start(dirs, tab.Cts!.Token, () => { if (_sortKey == "Size" && tab.View != null) ApplySort(tab.View); if (tab == _tab) UpdateSelectionStatus(); }, recount: true);
+        var dirs = added.Where(x => x.IsDir).Concat(touched.Where(x => x.IsDir)).ToList();
+        if (dirs.Count > 0 && !IsVirtual(tab.Current)) FolderSizes.Start(dirs, tab.Cts!.Token, () => { if (_sortKey == "Size" && tab.View != null) ApplySort(tab.View); if (tab == _tab) UpdateSelectionStatus(); }, recount: true);
         if (tab != _tab) return (added.Count, removed, changed);
         if (tab.SelectAfterLoad.Count > 0)   // what a paste, a new folder or an undo just made: selected once it shows up
         {
-            FileEntry? first = null; var want = entries.Where(en => tab.SelectAfterLoad.Contains(en.FullPath)).ToList();
-            if (want.Count > 0) { List.SelectedItems.Clear(); foreach (var en in want) { List.SelectedItems.Add(en); first ??= en; } if (first != null) List.ScrollIntoView(first); }
+            var want = entries.Where(en => tab.SelectAfterLoad.Contains(en.FullPath)).ToList();
+            if (want.Count > 0) { SetSelected(List, want); List.ScrollIntoView(want[0]); }
             tab.SelectAfterLoad.Clear();   // one chance, as in BindTab: a name that never arrives must not select some later file
         }
-        if (added.Count > 0) RequestThumbs();
+        if (changed > 0) ThumbsSoon();   // a rewritten picture (new rows are asked for when the list changes)
         Message.Visibility = Visibility.Collapsed;
         if (tab.Error == null && entries.Count == 0) { Message.Text = "This folder is empty"; Message.Visibility = Visibility.Visible; }
         UpdateStatus(); UpdateSelectionStatus(); PreviewSoon();
@@ -1027,7 +1102,7 @@ public partial class MainWindow : Window
     }
 
     private void PreviewSoon() { if (!_previewOpen) return; _previewTimer.Stop(); _previewTimer.Start(); }   // arrow-keying through a folder must not start a thumbnail for every row
-    private void UpdatePreview() { if (_previewOpen && _tab != null) Preview.Show(Sel(), InHome ? Pages[_tab.Current!].Title : InSearch ? "Search results" : _tab.Current, _tab.View?.Count ?? 0); }
+    private void UpdatePreview() { if (_previewOpen && _tab != null) Preview.Show(Sel(), InHome ? Pages[_tab.Current!].Title : InSearch ? "Search results" : InUsage ? UsageDir(_tab.Current!) : _tab.Current, _tab.View?.Count ?? 0); }
 
     // ---------- sorting (click a column header) ----------
 
@@ -1076,7 +1151,7 @@ public partial class MainWindow : Window
         var cols = _grid.Columns;
         for (int i = 0; i < cols.Count && i < ColumnNames.Length; i++)
         {
-            if (ColumnNames[i] != _sortKey || (_tab != null && _tab.ByRelevance && IsSearch(_tab.Current))) { cols[i].Header = ColumnNames[i]; continue; }   // search results: best match first, no arrow
+            if (ColumnNames[i] != _sortKey || (_tab != null && _tab.ByRelevance && (IsSearch(_tab.Current) || IsUsage(_tab.Current)))) { cols[i].Header = ColumnNames[i]; continue; }   // search results: best match first, no arrow
             var sp = new StackPanel { Orientation = Orientation.Horizontal };   // a small chevron, not a full-size triangle
             sp.Children.Add(new TextBlock { Text = ColumnNames[i] });
             var arrow = new TextBlock { Text = _sortAsc ? "" : "", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 9, Margin = new Thickness(8, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -1100,6 +1175,13 @@ public partial class MainWindow : Window
     }
 
     private List<FileEntry> Sel() => List.SelectedItems.Cast<FileEntry>().ToList();
+
+    /// Selects these and nothing else, as one change. Adding them one at a time raised SelectionChanged for each (reading the clipboard and adding up
+    /// every size): F5 with 4,000 files selected froze the window for 40 s.
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = "SetSelectedItems")]
+    private static extern bool SetSelected(ListBox list, System.Collections.IEnumerable items);
+
+    private void InvertSelection() { var keep = Sel().ToHashSet(); SetSelected(List, List.Items.Cast<FileEntry>().Where(x => !keep.Contains(x)).ToList()); }
     private FileEntry? StepSelection(int n)   // quick look's arrows: the next or previous item becomes the selection
     {
         int i = List.SelectedIndex + n; if (i < 0 || i >= List.Items.Count) return null;
@@ -1113,7 +1195,7 @@ public partial class MainWindow : Window
 
     // ---------- opening ----------
 
-    private void List_DoubleClick(object s, MouseButtonEventArgs e) { DisarmRename(); if (e.ChangedButton == MouseButton.Left && EntryUnder(e.OriginalSource) != null) OpenSelected(); }
+    private void List_DoubleClick(object s, MouseButtonEventArgs e) { DisarmRename(); if (!OnTick(e.OriginalSource) && e.ChangedButton == MouseButton.Left && EntryUnder(e.OriginalSource) != null) OpenSelected(); }
 
     private void List_KeyDown(object s, KeyEventArgs e)
     {
@@ -1159,7 +1241,7 @@ public partial class MainWindow : Window
         var sel = Sel(); if (sel.Count == 0) return;
         if (InBin) { Flash("Restore it first to open it"); return; }
         if (sel[0].IsDir && _pick != null && _pickFolder && fromKey && sel.Count == 1) { PickDone(new List<string> { sel[0].FullPath }); return; }   // a folder picker: Enter on the selected folder chooses it (a double click still goes into it)
-        if (sel[0].IsDir) { Navigate(sel[0].FullPath); return; }
+        if (sel[0].IsDir) { Navigate(Deeper(_tab.Current, sel[0].FullPath)); return; }   // in the disk-space list, opening goes deeper
         if (sel.Count == 1 && FolderBehind(sel[0].FullPath) is { } linked) { Navigate(linked); return; }   // a shortcut to a folder opens here, in the picker too
         if (_pick != null) { PickDone(sel.Where(x => !x.IsDir).Select(x => x.FullPath).ToList()); return; }   // picker mode: the files are the answer
         foreach (var f in sel.Where(x => !x.IsDir)) OpenFile(f.FullPath);
@@ -1178,12 +1260,12 @@ public partial class MainWindow : Window
     /// A file on the phone opens from a copy: it is copied into a temporary folder first, then started.
     private void OpenFromPhone(string path)
     {
-        string dir = Path.Combine(Path.GetTempPath(), "DeskDrawer phone", Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(dir);
+        string dir = Path.Combine(PhoneEdit.Root, Guid.NewGuid().ToString("N")[..8]); Directory.CreateDirectory(dir);
         Flash("Copying “" + Mtp.Leaf(path) + "” from the phone…"); var h = Hwnd; Task.Run(() => PhoneEdit.CleanOld());
         Task.Run(() => ShellOps.Copy(new[] { path }, dir, h)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
             string file = Path.Combine(dir, Mtp.Leaf(path));
-            if (t.Status == TaskStatus.RanToCompletion && t.Result && File.Exists(file)) { try { WatchPhoneCopy(path, file, h); Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); } catch (Exception ex) { Flash(ex.Message); } }
+            if (t.Status == TaskStatus.RanToCompletion && t.Result && File.Exists(file)) { try { WatchPhoneCopy(path, file, h); Process.Start(new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = dir }); } catch (Exception ex) { Flash(ex.Message); } }
             else Flash(ShellOps.LastError ?? "Couldn't copy it from the phone");
         }));
     }
@@ -1194,8 +1276,8 @@ public partial class MainWindow : Window
         if (Mtp.Is(path)) { OpenFromPhone(path); return; }
         if (_pick != null) { PickDone(new List<string> { path }); return; }   // picker: Home's recent files and Quick Look's Enter answer the dialog, they never start the file
         if (!OpenWithApps.HasApp(path) && File.Exists(path)) { OpenWithWindow.Pick(this, path, Flash); return; }   // no app for this type: ours, not the Windows one that would come up
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? "" }); }   // a program or .bat looks for its files next to itself
+        catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
     }
 
     // ---------- file operations ----------
@@ -1229,8 +1311,25 @@ public partial class MainWindow : Window
         if ((IsVirtual(destDir) && !Mtp.Is(destDir)) || ShellOps.ReadClipboard() is not { } clip) return;
         var (paths, cut) = clip; bool sameFolder = paths.All(p => string.Equals(Path.GetDirectoryName(p), destDir, StringComparison.OrdinalIgnoreCase));
         if (cut && sameFolder) return;
-        Transfer(paths, destDir, cut, sameFolder, fromClipboard: true);   // a cut stays on the clipboard until the files have really moved
+        EventWaitHandle? moving = null;
+        if (cut && (moving = ClaimMove(paths)) == null) { Flash("Those files are already being moved"); return; }
+        Transfer(paths, destDir, cut, sameFolder, fromClipboard: true, moving);   // a cut stays on the clipboard until the files have really moved
     }
+
+    /// One move per cut: the clipboard keeps the files until they have moved, so a second Ctrl+V (here or in another window) would start the move again. Null = already claimed.
+    internal static EventWaitHandle? ClaimMove(IEnumerable<string> paths)
+    {
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", paths).ToUpperInvariant())));
+        var h = new EventWaitHandle(false, EventResetMode.ManualReset, "DeskDrawer-moving-" + key, out bool mine);
+        if (mine) return h;
+        h.Dispose(); return null;
+    }
+
+    internal Func<string, bool>? AskStub;   // the self-test answers instead of a person
+
+    /// The question before anything is deleted from a place with no Recycle Bin.
+    private bool SureForGood(string what) => AskStub?.Invoke(what) ?? JobWindow.AskModal(this, "Delete", $"Delete {what} for good?",
+        "It can't go to the Recycle Bin from here (a phone, USB drive or network folder has none), and Ctrl+Z can't bring it back.", new[] { "Cancel", "Delete" }, 0) == 1;
 
     private void DeleteSelection(bool permanent)
     {
@@ -1242,15 +1341,14 @@ public partial class MainWindow : Window
         bool asked = false;
         if (!permanent && p.Any(x => !ShellOps.CanRecycle(x)))
         {   // a phone, USB stick or network folder has no Recycle Bin: say so before, instead of claiming afterwards that Ctrl+Z can bring it back
-            if (MessageBox.Show(this, $"{what} can't go to the Recycle Bin from here (a phone, USB drive or network folder has none).\n\nIt would be deleted for good, and Ctrl+Z can't bring it back. Delete it for good?",
-                    "DeskDrawer", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!SureForGood(what)) { Flash("Nothing was deleted"); return; }
             permanent = true; asked = true;
         }
-        RunOp(() => ShellOps.Delete(p, owner, permanent, asked), next == null ? null : new[] { next }, dir, () =>
+        RunOp(() => { bool ok = ShellOps.Delete(p, owner, permanent, asked); if (!ok && !_closeWhenIdle) ShellOps.LastError ??= p.All(x => Places.IsBinItem(x) ? Path.Exists(x[Places.BinTag.Length..]) : Path.Exists(x)) ? "Nothing was deleted" : "Delete cancelled"; return ok; }, next == null ? null : new[] { next }, dir, () =>
         {
             if (permanent) { Flash($"Deleted {what} for good"); return; }
             Flash($"Moved {what} to the Recycle Bin. Ctrl+Z takes it back");
-            PushUndo("delete of " + what, _ => ShellOps.RestoreFromRecycleBin(p));
+            PushDelete(what, p);
         });
     }
 
@@ -1264,19 +1362,30 @@ public partial class MainWindow : Window
 
     /// Runs a shell operation off the UI thread (the shell shows its own progress and conflict dialogs), then refreshes and selects the results.
     /// A failure is said out loud: it used to vanish, which is how a broken Delete went unnoticed.
-    private void RunOp(Func<bool> op, IEnumerable<string>? select, string? touchedDir, Action? succeeded = null)
+    private void RunOp(Func<bool> op, IEnumerable<string>? select, string? touchedDir, Action? succeeded = null, Action? ended = null)
     {
-        Status.Text = "Working…"; var tab = _tab;
-        Task.Run(op).ContinueWith(t => Dispatcher.BeginInvoke(() =>
+        if (ended == null) NewAction();   // anything but Undo / Redo itself (they pass `ended`)
+        Status.Text = "Working…"; var tab = _tab; var job = Jobs.Start();
+        Task.Run(() => { ShellOps.LastError = null; return op(); }).ContinueWith(t => Dispatcher.BeginInvoke(() =>
         {
+            using var done = job;
+            ended?.Invoke();
             string? problem = null;
             if (t.Status == TaskStatus.RanToCompletion && t.Result) succeeded?.Invoke();
             else if (t.IsFaulted) problem = "That didn't work: " + t.Exception?.GetBaseException().Message;
             else if (t.Status == TaskStatus.RanToCompletion) problem = ShellOps.LastError;   // null when you cancelled it yourself
             if (select != null && touchedDir != null && string.Equals(touchedDir, tab.Current, StringComparison.OrdinalIgnoreCase)) tab.SelectAfterLoad = new HashSet<string>(select, StringComparer.OrdinalIgnoreCase);
-            foreach (var x in _tabs) if (x.Current != null) { if (x != _tab && !(SplitOn && x == _partner)) { x.Stale = true; continue; } if (IsSearch(x.Current)) PruneSearch(x); else LoadTab(x); }   // tabs out of sight re-read when you switch to them, not all at once after every delete/copy   // search results: drop what is gone instead of searching all over again
+            foreach (var x in _tabs) if (x.Current != null) { if (x != _tab && !(SplitOn && x == _partner)) { x.Stale = true; continue; } ReloadAfterOp(x); }   // tabs out of sight re-read when you switch to them, not all at once after every delete/copy
             if (problem != null) Flash(problem); else UpdateStatus();
+            if (problem != null && _closeWhenIdle) JobWindow.AskModal(this, "DeskDrawer", "That didn't work", problem, new[] { "OK" }, 0);   // the window is gone: the status line would be read by nobody
         }), TaskScheduler.Default);
+    }
+
+    /// Re-reads a tab after a file operation. While a name is being typed in it that waits and is merged in afterwards: reloading threw the typed name away.
+    private void ReloadAfterOp(TabState t)
+    {
+        if (t.Entries?.Any(x => x.IsRenaming) == true) { if (IsSearch(t.Current)) t.Stale = true; else if (t == _tab) FolderChanged(); return; }
+        if (IsSearch(t.Current)) PruneSearch(t); else LoadTab(t);
     }
 
     /// A search tab after a delete / move: keep its results, minus the items that no longer exist.
@@ -1298,27 +1407,21 @@ public partial class MainWindow : Window
 
     private void NewItem(bool folder)
     {
+        if (folder && Mtp.Is(_tab.Current)) { NewFolderOnPhone(); return; }
         if (_tab.Current == null || IsVirtual(_tab.Current)) return;
         try
         {
             string p = folder ? ShellOps.NewFolder(_tab.Current) : ShellOps.NewTextFile(_tab.Current); UndoNew(p);
             _tab.SelectAfterLoad = new HashSet<string>(new[] { p }, StringComparer.OrdinalIgnoreCase); _tab.RenameAfterLoad = p; LoadTab(_tab);
         }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); }
-    }
-
-    private void ShowProperties()
-    {
-        if (Places.Is(_tab.Current)) return;
-        var sel = Sel(); string p = sel.Count > 0 ? sel[0].FullPath : _tab.Current!;
-        ShellOps.Properties(p, Hwnd);
+        catch (Exception ex) { JobWindow.Warn(this, ex.Message); }
     }
 
     // ---------- inline rename ----------
 
     /// F2 with several files selected: type one name and they all get it, numbered, each keeping its own extension (like File Explorer).
     private List<FileEntry>? _renameGroup;
-    private void RenameSelection() { var s = Sel(); if (s.Count == 0) return; var first = List.SelectedItem as FileEntry ?? s[0]; BeginRename(first); if (s.Count > 1) _renameGroup = new[] { first }.Concat(s.Where(x => x != first)).ToList(); }
+    private void RenameSelection() { var s = Sel(); if (s.Count == 0) return; if (s.Count > 1 && Mtp.Is(s[0].FullPath)) { Flash("On the phone, rename one at a time"); return; } var first = List.SelectedItem as FileEntry ?? s[0]; BeginRename(first); if (s.Count > 1) _renameGroup = new[] { first }.Concat(s.Where(x => x != first)).ToList(); }
 
     /// The new paths for a group rename: "Trip.jpg" over three files gives Trip (1).jpg, Trip (2).png, Trip (3).jpg; a number that is taken is skipped.
     internal static List<(string From, string To)> BatchPlan(IReadOnlyList<(string Path, bool IsDir)> items, string typed, Func<string, bool> exists)
@@ -1337,9 +1440,14 @@ public partial class MainWindow : Window
     private void BeginRename(FileEntry e)
     {
         if (Places.Is(_tab.Current)) return;
-        if (Mtp.Is(e.FullPath)) { Flash("Renaming on the phone isn't available yet"); return; }
+        if (Mtp.Is(e.FullPath) && PhoneStorage(e.FullPath)) { Flash("The phone's storage can't be renamed"); return; }
+        if (Mtp.Is(e.FullPath) && e.Name != Mtp.Leaf(e.FullPath)) { Flash("The phone is still renaming it"); return; }   // the new name shows before the path follows
         foreach (var x in _tab.Entries ?? new()) x.IsRenaming = false;
-        _renameGroup = null; e.EditName = e.Name; e.IsRenaming = true;
+        _renameGroup = null;
+        // a row scrolled out of view has no name box: F2 then showed nothing, and the folder stopped updating while it "was being renamed"
+        if (!List.Items.Contains(e)) return;
+        List.ScrollIntoView(e); List.UpdateLayout();
+        e.EditName = e.Name; e.IsRenaming = true;
     }
 
     private void RenameBox_Visible(object s, DependencyPropertyChangedEventArgs e)
@@ -1361,10 +1469,20 @@ public partial class MainWindow : Window
 
     private void RenameBox_Lost(object s, KeyboardFocusChangedEventArgs e) { if (s is TextBox { DataContext: FileEntry { IsRenaming: true } en }) CommitRename(en); }
 
+    /// The list is about to change (another tab, another folder, closing): the typed name is applied first, as when clicking elsewhere. Once the box has been
+    /// removed it no longer knows which file it was for, so RenameBox_Lost comes too late.
+    private void KeepTypedName()
+    {
+        if (_tab?.Entries?.FirstOrDefault(x => x.IsRenaming) is not { } en) return;
+        bool inBox = Keyboard.FocusedElement is TextBox { DataContext: FileEntry f } && f == en;
+        CommitRename(en);
+        if (inBox) List.Focus();
+    }
+
     private void CommitRename(FileEntry en)
     {
         string name = en.EditName.Trim(); en.IsRenaming = false; var group = _renameGroup; _renameGroup = null;
-        if (name.Length == 0 || (name == en.Name && group == null)) return;
+        if (name.Length == 0 || name == en.Name) return;   // left as it was: nothing is renamed, one file or many
         if (group != null && group.Count > 1 && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
         {
             var plan = BatchPlan(group.Select(g => (g.FullPath, g.IsDir)).ToList(), name, p => File.Exists(p) || Directory.Exists(p)); var done = new List<string>();
@@ -1378,18 +1496,26 @@ public partial class MainWindow : Window
             catch (Exception ex)
             {
                 foreach (var m in mid) try { if (Directory.Exists(m.Tmp)) Directory.Move(m.Tmp, m.From); else if (File.Exists(m.Tmp)) File.Move(m.Tmp, m.From); } catch { }   // whatever is still on its temporary name goes back
-                MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning);
+                JobWindow.Warn(this, ex.Message);
             }
             _tab.SelectAfterLoad = new HashSet<string>(done, StringComparer.OrdinalIgnoreCase); LoadTab(_tab); return;
         }
-        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) { MessageBox.Show(this, "A name can't contain any of these characters:\n\\ / : * ? \" < > |", "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        string dir = Path.GetDirectoryName(en.FullPath)!, target = Path.Combine(dir, name);
-        if (!string.Equals(target, en.FullPath, StringComparison.OrdinalIgnoreCase) && (File.Exists(target) || Directory.Exists(target)))
-        { MessageBox.Show(this, $"\"{name}\" already exists here.", "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        try { if (en.IsDir) Directory.Move(en.FullPath, target); else File.Move(en.FullPath, target); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        UndoRename(en.FullPath, target);
+        if (Mtp.Is(en.FullPath)) { CommitPhoneRename(en, name); return; }
+        if (RenameOne(en.FullPath, en.IsDir, name, this) is not { } target) return;
         _tab.SelectAfterLoad = new HashSet<string>(new[] { target }, StringComparer.OrdinalIgnoreCase); LoadTab(_tab);
+    }
+
+    /// The one safe rename (inline and Properties): never over something else, undoable. Null when it wasn't done (and said why).
+    internal string? RenameOne(string from, bool isDir, string name, Window owner)
+    {
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) { JobWindow.Warn(owner, "A name can't contain any of these characters:\n\\ / : * ? \" < > |"); return null; }
+        string dir = Path.GetDirectoryName(from)!, target = Path.Combine(dir, name);
+        if (!string.Equals(target, from, StringComparison.OrdinalIgnoreCase) && (File.Exists(target) || Directory.Exists(target)))
+        { JobWindow.Warn(owner, $"\"{name}\" already exists here."); return null; }
+        try { if (isDir) Directory.Move(from, target); else File.Move(from, target); }
+        catch (Exception ex) { JobWindow.Warn(owner, ex.Message); return null; }
+        UndoRename(from, target);
+        return target;
     }
 
     // ---------- right-click menu ----------
@@ -1462,7 +1588,7 @@ public partial class MainWindow : Window
                 into.Add(mi);
             }
         }
-        if ((allDirs ? ShellMenu.FolderSample : ShellMenu.FileSample) is { } sample) Fill(more.Items, sample, Array.Empty<string>());
+        if ((allDirs ? ShellMenu.FolderSample : KindSample(paths) ?? ShellMenu.FileSample) is { } sample) Fill(more.Items, sample, Array.Empty<string>());
         if (paths.All(InOneDrive))   // OneDrive's own two: the sample file isn't in OneDrive, so they are not among the entries read ahead
         {
             if (more.Items.Count > 0 && more.Items[^1] is not Separator) more.Items.Add(new Separator());
@@ -1472,6 +1598,14 @@ public partial class MainWindow : Window
         }
         KeepSide(more);
         return more;
+    }
+
+    /// The entries for the kind of file selected ("Run as administrator", "Mount", "Set as desktop background"), when they are all one kind and it has been read.
+    private static List<ShellMenu.ShellEntry>? KindSample(List<string> paths)
+    {
+        var kinds = paths.Select(p => Path.GetExtension(p).ToLowerInvariant()).Distinct().ToList();
+        if (kinds.Count != 1 || (kinds[0] == ".lnk" && FolderBehind(paths[0]) != null)) return null;
+        return ShellMenu.KindSample(kinds[0]);
     }
 
     /// Which side a submenu opens on. WPF sends every level to the side Windows prefers (left, with the right-handed setting), so when "More options" only
@@ -1513,7 +1647,7 @@ public partial class MainWindow : Window
     private async void RunWindowsEntry(List<string> paths, string[] names)
     {
         int x = (int)_menuScreen.X, y = (int)_menuScreen.Y;
-        void Failed(Exception ex) => Dispatcher.BeginInvoke(() => MessageBox.Show(this, ex.Message, "DeskDrawer", MessageBoxButton.OK, MessageBoxImage.Warning));
+        void Failed(Exception ex) => Dispatcher.BeginInvoke(() => JobWindow.Warn(this, ex.Message));
         try
         {
             var building = ShellMenu.OpenAsync(Hwnd, paths, false);
@@ -1555,6 +1689,7 @@ public partial class MainWindow : Window
     {
         if (SwallowCardContinuation(e.ClickCount)) { e.Handled = true; return; } TestTrace = "press, lazy=" + _lazyPress;
         var under = EntryUnder(e.OriginalSource); _dragStart = e.GetPosition(null); _pendingSingle = null;
+        if (OnTick(e.OriginalSource)) { DisarmRename(); _mqArmed = false; _dragItem = null; return; }   // the box toggles itself: no drag, no selection box, no rename
         if (_lazyPress)   // the window is behind another app and stays there for this press (MainWindow.DragBehind.cs): grab the selection and touch NOTHING else. No Focus() (it would activate
         {                 // the window), no rename timer, no selection box; the row itself never sees the press, so it cannot focus or reselect either.
             e.Handled = true; _mqArmed = false; DisarmRename(); TestTrace = "lazy press on " + (under?.Name ?? "nothing") + " from " + e.OriginalSource?.GetType().Name;
@@ -1745,8 +1880,7 @@ public partial class MainWindow : Window
         var pc = Node("This PC", ThisPcTag, "", false);
         _pc = pc; SyncTreeDrives();
         pc.IsExpanded = true; Tree.Items.Add(pc); BuildPlacesTree();
-        Task.Run(() => { try { return Mtp.Devices(); } catch { return new List<string>(); } }).ContinueWith(t => Dispatcher.BeginInvoke(() =>   // phones: no drive letter; found in the background, their folders open in the main view
-        { foreach (var dev in t.Result) pc.Items.Add(Node(dev, Mtp.Tag + dev, "", lazy: false)); }));
+        SyncTreePhones(noticed: false);   // phones: no drive letter; found in the background, their folders open in the main view (MainWindow.Phone.cs)
     }
 
     private TreeViewItem? _pc;
@@ -1756,7 +1890,7 @@ public partial class MainWindow : Window
     private void SyncTreeDrives()
     {
         if (_pc == null) return;
-        var now = DriveInfo.GetDrives();
+        var now = DriveInfo.GetDrives().Where(d => CardSlots.Listed(d.Name)).ToArray();   // an empty card slot is not a drive to show
         foreach (var gone in _pc.Items.OfType<TreeViewItem>().Where(n => n.Tag is string t && !Mtp.Is(t) && !now.Any(d => d.Name == t)).ToList()) _pc.Items.Remove(gone);
         for (int i = 0; i < now.Length; i++)   // both lists are in letter order
         {

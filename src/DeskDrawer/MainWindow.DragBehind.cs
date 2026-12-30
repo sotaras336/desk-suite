@@ -32,7 +32,7 @@ public partial class MainWindow
         if (_pick != null || _tab?.Current == null || InHome || _mqActive) return false;
         if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift | ModifierKeys.Alt)) != 0) return false;
         if (_tab.Entries?.Any(x => x.IsRenaming) ?? false) return false;
-        if (InputHitTest(inWindow) is not DependencyObject hit || !IsUnder(hit, List)) return false;
+        if (InputHitTest(inWindow) is not DependencyObject hit || !IsUnder(hit, List) || OnTick(hit)) return false;
         return EntryUnder(hit) is { } en && List.SelectedItems.Contains(en);
     }
 

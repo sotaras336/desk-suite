@@ -25,6 +25,7 @@ $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
 
 # --- DeskBar: native, so its build time is the link time in its own header (what DeskBar reads about itself) ---
 if (-not $DeskBarExe) {
+    $env:CL = "/d1trimfile:$((Resolve-Path $DeskBarSrc).Path)\src\"   # source paths stay out of the exe
     & "$DeskBarSrc\build.ps1" -Out "$Out\deskbar-build"
     if ($LASTEXITCODE -ne 0) { throw "DeskBar build failed" }
     $DeskBarExe = "$Out\deskbar-build\DeskBar_blue_BUILD.exe"
@@ -40,7 +41,7 @@ $built = [ordered]@{ 'DeskBar-Setup.exe' = (PeStamp "$Out\DeskBar-Setup.exe") }
 # --- DeskDrawer and DeskTune: one exe each, needs the .NET 10 Desktop Runtime; the build time is stamped in (-p:DeskBuilt) ---
 foreach ($app in @(@{ Name = 'DeskDrawer'; Src = $DeskDrawerSrc }, @{ Name = 'DeskTune'; Src = $DeskTuneSrc })) {
     $pub = "$Out\$($app.Name)-publish"
-    dotnet publish "$($app.Src)\$($app.Name).csproj" -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DeskBuilt=$stamp -o $pub --nologo -v quiet
+    dotnet publish "$($app.Src)\$($app.Name).csproj" -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -p:DeskBuilt=$stamp -o $pub --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw "$($app.Name) publish failed" }
     Copy-Item "$pub\$($app.Name).exe" "$Out\$($app.Name)-Setup.exe" -Force
     $built["$($app.Name)-Setup.exe"] = $stamp

@@ -35,9 +35,12 @@ public partial class MainWindow
         var note = Marshal.ReadIntPtr(l, (int)Marshal.OffsetOf<DevBroadcastHandle>(nameof(DevBroadcastHandle.Note)));
         if (_removal.FirstOrDefault(r => r.Value.Note == note).Key is not { } root) return;
         LeaveDrives(new List<string> { root });
-        FolderSizes.WaitUntilOff(root);   // leaving the tab only asks the size count to stop: answer Windows once it has
+        PropertiesWindow.StopUnder(root); FolderSizes.WaitUntilOff(root);   // leaving the tab only asks the size count to stop: answer Windows once it has
         StopWatchingForRemoval(root);
     }
+
+    /// A card is ejected by locking its volume, not by asking about the drive: Windows tells handle holders with this event (GUID_IO_VOLUME_LOCK).
+    private static bool VolumeLock(IntPtr l) => l != IntPtr.Zero && Marshal.ReadInt32(l, 4) == 6 && Marshal.PtrToStructure<DevBroadcastHandle>(l).Event == new Guid("50708874-c9af-11d1-8fef-00a0c9a06d32");
 
     [DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr h, int m, IntPtr w, IntPtr l);   // the UI test asks the question itself
 

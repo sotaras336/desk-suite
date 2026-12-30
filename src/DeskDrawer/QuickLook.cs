@@ -106,7 +106,9 @@ public sealed class QuickLook : Window
         _title.Text = f.Name; _sub.Text = string.Join("  ·  ", new[] { f.TypeText, f.SizeText, f.ModifiedText }.Where(s => !string.IsNullOrEmpty(s)));
         _body.Child = Hint("Loading…");
         string path = f.FullPath, ext = f.Ext;
-        if (!f.IsDir && PreviewPane.IsText(ext.Length > 0 ? ext : f.Name))
+        bool online = !f.IsDir && Cloud.IsOnlineOnly(path);   // a look must not download the file
+        if (online) _sub.Text += "  ·  online only, Enter opens (downloads) it";
+        if (!f.IsDir && !online && PreviewPane.IsText(ext.Length > 0 ? ext : f.Name))
         {
             Task.Run(() => PreviewPane.ReadText(path)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
             {
@@ -119,11 +121,11 @@ public sealed class QuickLook : Window
         }
         // the picture: an image file decoded at screen size (sharp), anything else Windows' own large preview; off the UI thread either way
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX; int px = (int)Math.Min(4096, Math.Max(Width, Height) * scale);
-        bool image = !f.IsDir && PreviewPane.IsImage(ext);
+        bool image = !f.IsDir && !online && PreviewPane.IsImage(ext);
         Thumbs.OnSta(() =>
         {
             BitmapSource? bs = null;
-            if (image) { try { var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile; bi.UriSource = new Uri(path); bi.DecodePixelWidth = px; bi.EndInit(); bi.Freeze(); bs = bi; } catch { } }
+            if (image) { try { bs = LoadPicture(path, px); } catch { } }
             bs ??= Thumbs.Get(path, Math.Min(px, 1024));
             Dispatcher.BeginInvoke(() =>
             {
@@ -133,6 +135,22 @@ public sealed class QuickLook : Window
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality); _body.Child = img;
             });
         });
+    }
+
+    /// A picture at screen size, the right way up (phones save it sideways with a note saying so) and read from the file each time (WPF's cache kept
+    /// showing the picture from before an edit).
+    internal static BitmapSource LoadPicture(string path, int px)
+    {
+        var turn = Rotation.Rotate0;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (BitmapFrame.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Metadata is BitmapMetadata md && md.GetQuery("System.Photo.Orientation") is ushort o)
+                turn = o switch { 3 => Rotation.Rotate180, 6 => Rotation.Rotate90, 8 => Rotation.Rotate270, _ => Rotation.Rotate0 };   // shortcut: the mirrored ones (2, 4, 5, 7) are left; cameras don't write them
+        }
+        catch { }   // a format without such notes
+        var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile | BitmapCreateOptions.IgnoreImageCache;
+        bi.UriSource = new Uri(path); bi.DecodePixelWidth = px; bi.Rotation = turn; bi.EndInit(); bi.Freeze(); return bi;
     }
 
     private static TextBlock Hint(string s)

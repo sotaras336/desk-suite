@@ -25,7 +25,9 @@ public sealed class VirtualWrapPanel : VirtualizingPanel, IScrollInfo
     /// The items that have a slot right now (what is on screen plus the spare lines): what the thumbnails are fetched for.
     public int FirstIndex { get; private set; } = 0; public int LastIndex { get; private set; } = -1;
 
-    private int Count => ItemsControl.GetItemsOwner(this)?.Items.Count ?? 0;
+    // Under a group heading the generator holds only that group's files. (The list's own count is all of them: GenerateNext ran out, returned null,
+    // and the view broke or DeskDrawer closed.)
+    private int Count => (ItemContainerGenerator as ItemContainerGenerator)?.Items.Count ?? 0;
     private double ItemMain => Math.Max(1, Vertical ? ItemWidth : ItemHeight);   // size of a line along the scrolling axis
     private double ItemCross => Math.Max(1, Vertical ? ItemHeight : ItemWidth);
 
@@ -96,6 +98,7 @@ public sealed class VirtualWrapPanel : VirtualizingPanel, IScrollInfo
     protected override void BringIndexIntoView(int index)
     {
         if (index < 0 || index >= Count) return;
+        if (ScrollOwner == null) { (index < InternalChildren.Count ? InternalChildren[index] as FrameworkElement : null)?.BringIntoView(); return; }   // under a heading the list scrolls, not this panel
         double top = Pad + index / _perLine * ItemMain, bottom = top + ItemMain, view = Vertical ? _viewport.Width : _viewport.Height;
         if (top < _off) SetOffset(top - Pad); else if (bottom > _off + view) SetOffset(bottom - view);
     }
