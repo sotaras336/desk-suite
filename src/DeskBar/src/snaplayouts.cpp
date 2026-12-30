@@ -37,7 +37,8 @@ void Place(HWND h, const RECT& to) {
     if (IsZoomed(h)) {
         WINDOWPLACEMENT wp{sizeof wp}; RECT o; GetWindowRect(h, &o); MONITORINFO mi{sizeof mi};
         if (!GetWindowPlacement(h, &wp) || !GetMonitorInfoW(MonitorFromRect(&to, MONITOR_DEFAULTTONEAREST), &mi)) return;
-        UINT line = 0; DwmGetWindowAttribute(h, 37 /*DWMWA_VISIBLE_FRAME_BORDER_THICKNESS*/, &line, sizeof line);
+        UINT line = 0;   // Windows 10 cannot be asked (the number is Windows 11's): its visible line is 1 px
+        if (FAILED(DwmGetWindowAttribute(h, 37 /*DWMWA_VISIBLE_FRAME_BORDER_THICKNESS*/, &line, sizeof line))) line = 1;
         int side = std::max(0L, was.left - o.left - (LONG)line);   // the invisible border once restored (maximized it is wider by the visible line: 8 vs 7 px); none on top
         RECT n{to.left - side, to.top, to.right + side, to.bottom + side};
         OffsetRect(&n, mi.rcMonitor.left - mi.rcWork.left, mi.rcMonitor.top - mi.rcWork.top);   // placements are in work-area coordinates
@@ -289,6 +290,7 @@ void SnapPickerKey() {   // Windows key + Z
 static int g_testMoves = 0;
 static LRESULT CALLBACK TestProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_WINDOWPOSCHANGED) g_testMoves++;
+    if (m == WM_GETMINMAXINFO) { ((MINMAXINFO*)l)->ptMaxTrackSize = {20000, 20000}; return 0; }   // the pretend screen is 1080 high; a smaller real one must not cap the window
     if (m == WM_DPICHANGED) { auto* r = (const RECT*)l; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }   // as a scaling-aware app does
     return DefWindowProcW(h, m, w, l);
 }
@@ -340,7 +342,8 @@ void SnapSelfTest(const std::function<void(const wchar_t*, bool, const ws&)>& ch
         TellExplorer(5000);
         HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED); int on = ExplorerSnapBar(false); if (SUCCEEDED(com)) CoUninitialize();
         DWORD v = 1, n = sizeof v; RegGetValueW(HKEY_CURRENT_USER, kExplorerAdvanced, kSnapBar, RRF_RT_REG_DWORD, nullptr, &v, &n);
-        check(L"snap layouts: Explorer's snap bar follows the setting once told", on == -1 || on == (v != 0), on == -1 ? ws(L"no Explorer shell here") : Fmt(L"Explorer %d, setting %d", on, (int)v));
+        bool none = on == -1 || (on == -2 && !IsWin11());   // Server and Windows 10 have no snap bar to follow; on Windows 11 "-2" is a real break
+        check(L"snap layouts: Explorer's snap bar follows the setting once told", none || on == (v != 0), on == -1 ? ws(L"no Explorer shell here") : Fmt(L"Explorer %d, setting %d", on, (int)v));
     }
     {   // one move, landing exactly; the picker by drag and by keyboard, off screen
         WNDCLASSW wc{}; wc.lpfnWndProc = TestProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"DB3.SnapTest"; RegisterClassW(&wc);

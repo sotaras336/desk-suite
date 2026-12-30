@@ -58,6 +58,7 @@ LRESULT CALLBACK TrayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if ((UINT)w == 0x8006 /*HSHELL_FLASH*/) SetFlashing((HWND)l, true); else if ((UINT)w == 6 /*HSHELL_REDRAW*/) SetFlashing((HWND)l, false);
         return 0;
     }
+    if (m == WM_SIZE && w == SIZE_MINIMIZED) { ShowWindowAsync(h, SW_SHOWNOACTIVATE); return 0; }   // minimised with everything else: apps place their pop-ups by this window
     if (m == WM_COMMAND && LOWORD(w) == 407) { ToggleDesktop(); return 0; }   // other apps' "show desktop" (Shell.Application.ToggleDesktop) reaches us, not Explorer
     if (m == WM_DEVICECHANGE && (w == 0x8000 || w == 0x8004)) {   // a drive or a card arrived or left; its letter takes a moment
         auto* v = (DEV_BROADCAST_VOLUME*)l; if (w == DBT_DEVICEREMOVECOMPLETE && v && v->dbcv_devicetype == DBT_DEVTYP_VOLUME) Usb().Gone(v->dbcv_unitmask);

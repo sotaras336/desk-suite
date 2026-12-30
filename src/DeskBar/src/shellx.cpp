@@ -37,7 +37,7 @@ ws ExePathOfPid(DWORD pid) {
 // Uninstall the taskbar came back "shown" (visible, docked, auto-hide off) but drew nothing, and no show, redraw or auto-hide toggle brought it
 // back, only an Explorer restart (proven on SotirisPC, 27 Nov). So: hide a taskbar only once its panel is there, and on Restore rebuild a
 // taskbar that has none.
-static bool IsWin11() {
+bool IsWin11() {
     static const bool v = [] { using Fn = void(WINAPI*)(DWORD*, DWORD*, DWORD*); DWORD ma = 0, mi = 0, b = 0;
         if (auto f = (Fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetNtVersionNumbers")) f(&ma, &mi, &b);
         return ma >= 10 && (b & 0x0FFFFFFF) >= 22000; }();

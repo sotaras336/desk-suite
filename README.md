@@ -105,7 +105,7 @@ A file manager with tabs that opens folders as fast as you click them.
 
 A clean-up tool that tells you what each switch costs before you flip it, and can undo every change.
 
-- Startup apps, Widgets, Copilot, background Edge and Chrome, ads and suggestions, telemetry, unused services and preinstalled apps.
+- Startup apps, the Widgets app, Copilot, background Edge and Chrome, ads and suggestions, telemetry, unused services and preinstalled apps.
 - Shows the memory each item uses, and a plain line on what you'd lose.
 - Tick what you want, then apply once. **Safe** and **Recommended** presets pick for you.
 - Every switch is saved and can be undone, one at a time or all together. A restore point is made before system changes.

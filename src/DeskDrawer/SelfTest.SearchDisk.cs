@@ -143,6 +143,8 @@ public static partial class SelfTest
 
 public partial class MainWindow
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowPos")] private static extern bool SetPastScreen(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
     internal void SearchDiskSelfTest(string find, string du, Action<string, bool, string> check)
     {
         string? shots = Environment.GetEnvironmentVariable("DD_SHOTS");
@@ -217,6 +219,12 @@ public partial class MainWindow
             double cut = bar.Where(b => b.IsVisible).Select(b => b.TranslatePoint(new Point(b.ActualWidth, 0), CmdBar).X - CmdBar.ActualWidth).DefaultIfEmpty(0).Max();
             check("filters: in a narrow window no button is cut off", cut <= 0.5 && bar[^1].IsVisible, $"over by {cut:0}, shown {bar.Count(b => b.IsVisible)} of {bar.Count}");
             Width = 1400; SelfTest.Pump(300); UpdateLayout();
+            if (ActualWidth < 1399)
+            {   // a small screen (GitHub's machine is 1024 wide) caps a window at its own width; SWP_NOSENDCHANGING (0x400) goes past that cap
+                var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+                SetPastScreen(new System.Windows.Interop.WindowInteropHelper(this).Handle, IntPtr.Zero, 0, 0, (int)(1400 * dpi.DpiScaleX), (int)(ActualHeight * dpi.DpiScaleY), 0x2 | 0x4 | 0x10 | 0x400);
+                SelfTest.Pump(300); UpdateLayout();
+            }
             check("filters: widening brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");
             Width = full; Go(find);
             check("filters: leaving the search brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");

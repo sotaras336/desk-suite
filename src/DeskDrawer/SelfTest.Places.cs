@@ -128,7 +128,8 @@ public static partial class SelfTest
             check("pinned folders: your order first, a new pin after it", string.Join("", Pinned.Sorted(pins, new List<string> { "C", "A", "gone", "B" }).Select(p => p.Path)) == "CABNEW" && string.Join("", Pinned.Sorted(pins, new()).Select(p => p.Path)) == "ABNEWC", "");
         }
         string dir = Path.Combine(Path.GetTempPath(), "dd-bin-" + Guid.NewGuid().ToString("N")[..6]); Directory.CreateDirectory(dir);
-        string name = "bintest-" + Guid.NewGuid().ToString("N")[..8] + ".txt", file = Path.Combine(dir, name);
+        // .url: Windows never shows that extension, so every PC checks that the list still has the real name
+        string name = "bintest-" + Guid.NewGuid().ToString("N")[..8] + ".url", file = Path.Combine(dir, name);
         try
         {
             ShellOps.Silent = true; File.WriteAllText(file, "recycle me");

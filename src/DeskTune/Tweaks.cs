@@ -136,14 +136,28 @@ public static partial class Catalogue
 
     // ---------------------------------------------------------------- Windows extras that stay running
 
+    /// Windows' protection driver (UCPD) refuses every write of the Widgets policy (and of TaskbarDa), administrator or not, so the switch removes the
+    /// widgets app instead. A PC where an earlier DeskTune set the policy still shows as off, and its undo still works from the log.
+    public const string WidgetsApp = "MicrosoftWindows.Client.WebExperience";
+    static Tweak Widgets()
+    {
+        var app = new AppxOp(WidgetsApp)
+        {
+            Family = WidgetsApp + "_cw5n1h2txyewy", Have = () => AppxOp.Registered(WidgetsApp),
+            OffAnyway = () => { using var k = Op.Base(LocalMachine).OpenSubKey(@"Software\Policies\Microsoft\Dsh"); return k?.GetValue("AllowNewsAndInterests") is 0; },
+        };
+        return new Tweak
+        {
+            Id = "widgets", Category = "Windows extras", Title = "Remove Widgets", Preset = "recommended",
+            Lose = "The widgets board (news, weather, stocks) and its taskbar button. This removes Windows' widgets app (Windows Web Experience Pack) for your account. Putting it back may need the Microsoft Store and internet.",
+            Ops = new() { app }, Processes = new[] { "Widgets", "WidgetService" },
+            Present = () => app.Present || Log.Touched("widgets"),
+        };
+    }
+
     static IEnumerable<Tweak> Extras()
     {
-        yield return new Tweak
-        {
-            Id = "widgets", Category = "Windows extras", Title = "Turn off Widgets", Preset = "recommended",
-            Lose = "The widgets board (news, weather, stocks) and its taskbar button.",
-            Ops = new() { M(@"Software\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0) }, Processes = new[] { "Widgets", "WidgetService" },   // the policy alone: newer Windows 11 refuses writes to the TaskbarDa value ("unauthorized operation"), which made the whole switch fail
-        };
+        yield return Widgets();
         yield return new Tweak
         {
             Id = "copilot", Category = "Windows extras", Title = "Turn off Copilot", Preset = "recommended",

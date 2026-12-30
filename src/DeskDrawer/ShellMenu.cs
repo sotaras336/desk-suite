@@ -352,6 +352,22 @@ public static class ShellMenu
         return list;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetMenuStringW(IntPtr hMenu, uint item, System.Text.StringBuilder text, int max, uint flags);
+    /// The names Windows itself put at the top of the menu, before anything is left out (self-test).
+    internal static List<string> TopNames(IReadOnlyList<string> paths)
+    {
+        var names = new List<string>();
+        using var b = Bound.Create(paths, IntPtr.Zero); if (b == null) return names;
+        var hmenu = CreatePopupMenu();
+        try
+        {
+            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+            for (uint i = 0; i < GetMenuItemCount(hmenu); i++) { var sb = new System.Text.StringBuilder(256); if (GetMenuStringW(hmenu, i, sb, 256, 0x400) > 0) names.Add(sb.ToString().Replace("&", "").Split('\t')[0]); }
+            return names;
+        }
+        finally { DestroyMenu(hmenu); }
+    }
+
     /// How many entries the shell would show for these files (used by the self-test; nothing is displayed).
     public static int CountItems(IReadOnlyList<string> paths, IntPtr owner)
     {

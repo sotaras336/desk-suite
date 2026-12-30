@@ -282,6 +282,20 @@ public static class SelfTest
             comesBack = true; var back = Log.UndoAll(); check("apps: marked restored once it is really back", back.Count == 0 && Log.Count == 0 && AppxOp.Installed.Contains(app), "");
             AppxOp.StorePages.Clear(); there = false; comesBack = false;
             check("apps: a retired one gets no Store page", Throws(() => new AppxOp("Microsoft.SkypeApp").Restore(new System.Text.Json.Nodes.JsonObject { ["family"] = "x_y" })) && AppxOp.StorePages.Count == 0, "");
+            {   // the Widgets switch removes an app: undone from the log it must ask Windows to bring back that very package, and offer the Store when it can't
+                var scripts = new List<string>(); bool here = true, returns = true;
+                AppxOp.PowerShell = s => { scripts.Add(s); if (s.Contains("Remove-AppxPackage")) { here = false; return 0; } if (returns) here = true; return here ? 0 : 1; };
+                var wop = new AppxOp(Catalogue.WidgetsApp) { Family = Catalogue.WidgetsApp + "_cw5n1h2txyewy", Have = () => here };
+                var wt = new Tweak { Id = "widgets", Category = "Test", Title = "Remove Widgets", Lose = "", Ops = new() { wop } };
+                File.Delete(Log.File); entries.SetValue(null, null); AppxOp.StorePages.Clear();
+                Log.Apply(wt); bool removed = wt.IsApplied && Log.Touched("widgets");
+                var left = Log.UndoAll();
+                check("widgets: removed and then put back by family name, no Store needed", removed && left.Count == 0 && here && !wt.IsApplied && scripts.Any(s => s.Contains("-RegisterByFamilyName -MainPackage '" + wop.Family + "'")), string.Join("; ", left));
+                Log.Apply(wt); returns = false; left = Log.UndoAll();
+                check("widgets: if Windows can't bring it back, the Store page for it is offered and it stays undoable", left.Count == 1 && Log.Touched("widgets") && AppxOp.StorePages.SequenceEqual(new[] { "ms-windows-store://pdp/?PFN=" + wop.Family }), string.Join("; ", left));
+                File.Delete(Log.File); entries.SetValue(null, null); AppxOp.StorePages.Clear();
+            }
+            check("a refused change is said in plain words", Log.Why(new UnauthorizedAccessException("Attempted to perform an unauthorized operation.")) == "Windows protects this setting and didn't allow the change" && Log.Why(new InvalidOperationException("No.")) == "No", "");
             check("apps: a made-up name from the log never reaches PowerShell", Throws(() => new AppxOp("a'; calc; '").Restore(new System.Text.Json.Nodes.JsonObject())), "");
         }
         finally { AppxOp.PowerShell = real; AppxOp.StorePages.Clear(); AppxOp.Installed.Remove(app); }

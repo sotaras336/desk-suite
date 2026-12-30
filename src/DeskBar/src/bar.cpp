@@ -387,7 +387,7 @@ void Bar::Tick() {
     UpdateMedia();
     ws who; bool fs = IsFullscreenOn(mon, &who, hiddenFs);
     if (fs != hiddenFs) { hiddenFs = fs; Log(L"bar %d: %s %s", idx, fs ? L"hidden by fullscreen window" : L"shown again, fullscreen window gone", who.c_str()); if (fs) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW); else SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); }
-    if (!hiddenFs && !IsWindowVisible(hwnd)) { Log(L"bar %d was hidden without a reason (rotation / display change?), shown again", idx); ShowWindow(hwnd, SW_SHOWNOACTIVATE); EnsurePlaced(); }
+    if (!hiddenFs && (!IsWindowVisible(hwnd) || IsIconic(hwnd))) { Log(L"bar %d was hidden without a reason (rotation / display change?), shown again", idx); ShowWindow(hwnd, SW_SHOWNOACTIVATE); EnsurePlaced(); }
     if (!hiddenFs && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)) { Log(L"bar %d lost its topmost status, restored", idx); SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }   // an app window drawn over the bar (even just its shadow) means the bar dropped out of the topmost layer
     // Windows can leave the bar flagged topmost yet stacked under a normal window (seen live 2026-12-06: maximized Claude above the bar, its bottom resize edge
     // answering presses on the bar; only a restart cleared it before). Any visible non-topmost window above the bar = re-assert.
@@ -413,6 +413,9 @@ LRESULT Bar::Proc(UINT m, WPARAM w, LPARAM l) {
         }
         break;
     }
+    case WM_SIZE:   // another program minimised the bar ("minimise everything" tools, screen control): come straight back; behind a full-screen app just hide, Tick brings it back after
+        if (w == SIZE_MINIMIZED) { Log(L"bar %d was minimised from outside, %s", idx, hiddenFs ? L"kept hidden" : L"restored"); ShowWindowAsync(hwnd, hiddenFs ? SW_HIDE : SW_SHOWNOACTIVATE); }
+        break;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_CLOSE: return 0;   // Alt+F4 while the search box has the keyboard: the bar is not something to close
     case WM_ENDSESSION: if (w && !g_dev) { SnapLayoutsRemove(); LayoutGoBack(); if (!(l & ENDSESSION_CLOSEAPP)) StayAwakeEnd(); } return 0;   // signing out or shutting down

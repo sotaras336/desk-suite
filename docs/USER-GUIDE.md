@@ -296,7 +296,7 @@ To put one thing back, flip its switch back and press Apply. To put everything b
 | Group | Examples | Preset |
 | --- | --- | --- |
 | Starts with Windows | Any app that opens when you sign in | By hand |
-| Windows extras | Widgets, Copilot, Game Bar background recording, Edge and Chrome running after you close them | Recommended |
+| Windows extras | Remove Widgets, Copilot, Game Bar background recording, Edge and Chrome running after you close them | Recommended |
 | Windows extras | Phone Link, Store apps running in the background | By hand |
 | Ads and suggestions | Suggestions in Start and Settings, lock screen tips and ads, apps Windows installs by itself, the advertising ID, OneDrive and Microsoft 365 ads in File Explorer, tailored experiences | Safe |
 | Background services | Usage data to Microsoft, Windows Error Reporting, Fax, Retail Demo, offline maps updates, printing (when no printer is set up) | Recommended |
@@ -304,6 +304,8 @@ To put one thing back, flip its switch back and press Apply. To put everything b
 | Preinstalled apps | Microsoft News, Weather, Solitaire, Tips, Get Help, Feedback Hub, Clipchamp, Candy Crush, Maps, To Do, Dev Home and others | By hand |
 
 **Safe** picks only ads, suggestions and nags; nothing you use stops working. **Recommended** adds the Recommended items too. Each row says in plain words what you lose.
+
+**Remove Widgets** removes Windows' widgets app (Windows Web Experience Pack) for your account, because Windows blocks the old setting. Putting it back may need the Microsoft Store and internet.
 
 Turning off the Windows Search index does not affect DeskBar or DeskDrawer, which keep their own file list.
 

@@ -345,9 +345,14 @@ public sealed partial class MainWindow : Window
         long mb = c.Where(r => r.Sw.IsChecked == true).Sum(r => r.T.MemoryMB(_mb));
         _freeText.Text = c.Count == 0 ? "nothing yet" : mb > 0 ? $"about {mb:N0} MB" : "ticked, little memory";
         bool any = c.Count > 0;
+        if (_working)   // changes are running: the button says so at full strength, and the status line belongs to the progress
+        {
+            _applyText.Text = "Working…"; _applyBtn.Opacity = 1; _applyBtn.IsHitTestVisible = false; _clearBtn.Visibility = Visibility.Collapsed;
+            return;
+        }
         _applyText.Text = !any ? "Apply" : back == 0 ? $"Apply {c.Count} change{(c.Count == 1 ? "" : "s")}" : $"Apply {c.Count} changes";
         _applyBtn.Opacity = any && !_busy ? 1 : 0.4; _applyBtn.IsHitTestVisible = any && !_busy; _clearBtn.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
-        if (any) _status.Text = $"{on} to switch off" + (back > 0 ? $", {back} to put back" : "") + ". Nothing changes until you press Apply.";
+        if (any && !_busy) _status.Text = $"{on} to switch off" + (back > 0 ? $", {back} to put back" : "") + ". Nothing changes until you press Apply.";
     }
 
     private void SelectMany(IEnumerable<Tweak> tweaks)
@@ -374,10 +379,15 @@ public sealed partial class MainWindow : Window
         int count = turnOff.Count + putBack.Count;
         Work($"Applying {count} change{(count == 1 ? "" : "s")}…", () =>
         {
+            // the restore point and stopping services take tens of seconds: say what is happening, or the window looks dead
+            void Say(string s) => Dispatcher.BeginInvoke(() => _status.Text = s);
+            int at = 0; void Step(string title) => Say($"{++at} of {count}: {title}…");
+            if (turnOff.Any(t => t.Admin) && Elevation.PointDue) Say("Making a restore point first. This can take a minute…");
             string rp = turnOff.Any(t => t.Admin) ? Elevation.EnsureRestorePoint() : "";
             var failed = new List<string>(); int done = 0; double before = UsedGb();
-            foreach (var t in turnOff) try { Log.Apply(t); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({ex.Message})"); }
-            foreach (var t in putBack) try { Log.Undo(t.Id); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({ex.Message})"); }
+            foreach (var t in turnOff) try { Step(t.Title); Log.Apply(t); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({Log.Why(ex)})"); }
+            foreach (var t in putBack) try { Step("Putting back: " + t.Title); Log.Undo(t.Id); done++; } catch (Exception ex) { failed.Add($"{t.Title} ({Log.Why(ex)})"); }
+            Say("Checking how much memory that freed…");
             if (!_closeAfter) System.Threading.Thread.Sleep(2500); double after = UsedGb(), freed = before - after;   // stopped services and closed apps let go within a couple of seconds
             string mem = $" Memory in use: {before:N1} GB before, {after:N1} GB now" + (freed >= 0.05 ? $" ({freed * 1024:N0} MB freed so far)." : " (no change yet).");
             return $"Done: {done} change{(done == 1 ? "" : "s")}." + mem + (failed.Count > 0 ? " Couldn't: " + string.Join("; ", failed) + "." : "") + " " + rp + " Startup and service changes fully take effect after a restart.";

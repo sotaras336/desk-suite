@@ -236,10 +236,21 @@ public sealed class AppxOp : Op
     public static readonly List<string> StorePages = new();
 
     public AppxOp(string package) { Package = package; }
-    public bool Present => Installed.Contains(Package);
-    public override bool IsApplied => !Present;
+    /// For a row that can't wait for the app scan: its own quick look, its family name, and another way the thing can be off already.
+    public Func<bool>? Have { get; init; }
+    public string Family { get; init; } = "";
+    public Func<bool>? OffAnyway { get; init; }
+    public bool Present => Have?.Invoke() ?? Installed.Contains(Package);
+    public override bool IsApplied => !Present || OffAnyway?.Invoke() == true;
 
-    public override JsonNode Read() => new JsonObject { ["family"] = Families.TryGetValue(Package, out var f) ? f : "" };
+    public override JsonNode Read() => new JsonObject { ["family"] = Families.TryGetValue(Package, out var f) ? f : Family };
+
+    /// Is the app registered for this user? Read from the registry: instant, where the scan takes seconds.
+    public static bool Registered(string package)
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+        return k?.GetSubKeyNames().Any(n => n.StartsWith(package + "_", StringComparison.OrdinalIgnoreCase)) == true;
+    }
 
     // names also come back from changes.json, which anyone using this account can edit, and DeskTune may be running as administrator
     private static bool Safe(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @"^[A-Za-z0-9._-]+$");

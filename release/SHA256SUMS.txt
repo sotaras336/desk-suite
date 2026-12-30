@@ -1,7 +1,7 @@
-4b4cd4b37d5332cb60572b99578d74c64608b927e3a0e5e17fa053e4d7eb6e5b *DeskBar-Setup.exe
-c482c3ed29af9cf0b8cfe62e59158d9811697fad455a75daf3220c90278c93f3 *DeskDrawer-Setup.exe
-5e392506cc7d82648e4d04fd07e4e04d9edb45e6585027c8301215373fcd7380 *DeskTune-Setup.exe
-9244b265d4b9a66e6358cd0146af218faebe46f092aa858dbdd861e148ea45b4 *Desk-Setup.exe
-# built DeskBar-Setup.exe 20261230T122648Z
-# built DeskDrawer-Setup.exe 20261230T122535Z
-# built DeskTune-Setup.exe 20261230T122535Z
+9a4a5f87b0e53b121467480257b520c2359c9bb34469ffa2dea505282d55a382 *DeskBar-Setup.exe
+15d30aa80277ef77ebb1e12b1ca5fdaf08ca0485158241b7143fab9485770151 *DeskDrawer-Setup.exe
+57283e1c2b3d1dbc9fe7ccb1bcc9701c43da83097ef17255006219d6e62ca698 *DeskTune-Setup.exe
+788b99654e5c73ccb9626a00e2fd74df23ba260fe1120d49889c7ff69b7f2342 *Desk-Setup.exe
+# built DeskBar-Setup.exe 20261230T203446Z
+# built DeskDrawer-Setup.exe 20261230T203351Z
+# built DeskTune-Setup.exe 20261230T203351Z

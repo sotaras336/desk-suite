@@ -93,6 +93,8 @@ internal static class Places
             string shown = Mtp.NameOf(c, Mtp.Normal), key = KeyOf(c); if (shown.Length == 0 || key.Length == BinTag.Length) continue;
             int cut = shown.LastIndexOf('\\');   // Windows names a bin item by the whole path it was deleted from
             string name = shown[(cut + 1)..], from = cut > 0 ? shown[..cut] : "";
+            // That display name drops the extension when Windows hides extensions (the default) and always for .url and .lnk; the bin's own record has the real name
+            if (Path.GetFileName(FileJob.CameFrom(key[BinTag.Length..])) is { Length: > 0 } real) name = real;
             c.GetAttributes(Mtp.Folder | Mtp.Stream, out uint a);
             DateTime when = DateTime.MinValue; long size = 0;
             if (Mtp.Props(c) is { } ps)

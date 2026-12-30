@@ -88,6 +88,9 @@ public static class Log
         }
     }
 
+    /// A failed change in plain words: Windows' own "Attempted to perform an unauthorized operation." tells nobody anything.
+    public static string Why(Exception ex) => ex is UnauthorizedAccessException or System.Security.SecurityException ? "Windows protects this setting and didn't allow the change" : ex.Message.TrimEnd('.');
+
     /// Puts back the most recent changes made for this switch. Throws, after trying all of them, if any couldn't be put back.
     public static void Undo(string id)
     {
@@ -110,7 +113,7 @@ public static class Log
             foreach (var e in todo)
             {
                 try { UndoEntry(e); }
-                catch (Exception ex) { failed.Add(((string?)e["title"] ?? (string?)e["id"] ?? "?", ex.Message)); }
+                catch (Exception ex) { failed.Add(((string?)e["title"] ?? (string?)e["id"] ?? "?", Why(ex))); }
                 lock (Gate) Save();   // after each one, so closing halfway keeps what was already put back
             }
         }
@@ -124,7 +127,7 @@ public static class Log
         var failed = new List<string>();
         foreach (var s in steps)   // every step gets its turn: one that fails doesn't leave the rest changed
             try { FromRef(s["op"]!.AsObject()).Restore(s["before"]!); lock (Gate) s["undone"] = true; }   // not put back twice: you may have changed it since
-            catch (Exception ex) { failed.Add(ex.Message); }
+            catch (Exception ex) { failed.Add(Why(ex)); }
         if (failed.Count > 0) throw new InvalidOperationException(string.Join("; ", failed.Distinct()));
         lock (Gate) { e["undone"] = true; e["undoneWhen"] = DateTime.Now.ToString("s"); }
     }

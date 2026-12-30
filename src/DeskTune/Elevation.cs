@@ -51,6 +51,7 @@ public static class Elevation
     }
 
     private static bool _pointMade;
+    public static bool PointDue => !_pointMade && IsAdmin;
 
     /// One restore point per DeskTune session, before the first administrator change. Windows itself skips it if one was made in the last 24 h.
     /// Returns a message for the status line.

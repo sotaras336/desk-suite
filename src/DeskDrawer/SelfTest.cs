@@ -138,8 +138,11 @@ public static partial class SelfTest
             }
 
             ShellMenu.WarmUp(); for (int i = 0; i < 200 && ShellMenu.FolderSample == null; i++) Thread.Sleep(100);
-            var send = ShellMenu.FileSample?.FirstOrDefault(x => x.Text == "Send to")?.Children?.FirstOrDefault(x => !x.Separator);
-            Check("More options: Windows entries are read ahead and found by name", ShellMenu.FileSample != null && ShellMenu.FolderSample != null && send != null && ShellMenu.Find(ShellMenu.FileSample, new[] { "send to", send.Text }) == send && ShellMenu.Find(ShellMenu.FileSample, new[] { "no such entry" }) == null, $"({ShellMenu.FileSample?.Count(x => !x.Separator)} for a file: " + string.Join(", ", ShellMenu.FileSample?.Where(x => !x.Separator).Select(x => x.Text) ?? Array.Empty<string>()) + ")");
+            // "Send to" is what people use, so it must be there whenever Windows puts it in the menu; a machine where Windows doesn't (GitHub's) is checked with another submenu
+            bool offered = ShellMenu.TopNames(new[] { f1 }).Contains("Send to");
+            var top = ShellMenu.FileSample?.FirstOrDefault(x => offered ? x.Text == "Send to" : x.Children != null);
+            var send = top?.Children?.FirstOrDefault(x => !x.Separator);
+            Check("More options: Windows entries are read ahead and found by name", ShellMenu.FileSample != null && ShellMenu.FolderSample != null && send != null && ShellMenu.Find(ShellMenu.FileSample, new[] { top!.Text.ToLowerInvariant(), send.Text }) == send && ShellMenu.Find(ShellMenu.FileSample, new[] { "no such entry" }) == null, $"(Send to in Windows' menu: {offered}; {ShellMenu.FileSample?.Count(x => !x.Separator)} for a file: " + string.Join(", ", ShellMenu.FileSample?.Where(x => !x.Separator).Select(x => x.Text) ?? Array.Empty<string>()) + ")");
 
             using (var run = ShellMenu.OpenAsync(IntPtr.Zero, new[] { f1 }, false).Result)
             {
