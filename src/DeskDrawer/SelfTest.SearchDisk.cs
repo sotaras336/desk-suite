@@ -143,7 +143,6 @@ public static partial class SelfTest
 
 public partial class MainWindow
 {
-
     internal void SearchDiskSelfTest(string find, string du, Action<string, bool, string> check)
     {
         string? shots = Environment.GetEnvironmentVariable("DD_SHOTS");
