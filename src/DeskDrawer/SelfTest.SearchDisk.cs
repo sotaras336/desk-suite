@@ -143,7 +143,6 @@ public static partial class SelfTest
 
 public partial class MainWindow
 {
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowPos")] private static extern bool SetPastScreen(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     internal void SearchDiskSelfTest(string find, string du, Action<string, bool, string> check)
     {
@@ -218,20 +217,10 @@ public partial class MainWindow
             Width = 820; Go(find); SetFilter(new SearchFilter("custom", DateTime.Today.AddYears(-10), DateTime.Today, 1)); Loaded(); SelfTest.Pump(200); UpdateLayout();
             double cut = bar.Where(b => b.IsVisible).Select(b => b.TranslatePoint(new Point(b.ActualWidth, 0), CmdBar).X - CmdBar.ActualWidth).DefaultIfEmpty(0).Max();
             check("filters: in a narrow window no button is cut off", cut <= 0.5 && bar[^1].IsVisible, $"over by {cut:0}, shown {bar.Count(b => b.IsVisible)} of {bar.Count}");
-            Width = 1400; SelfTest.Pump(300); UpdateLayout();
-            if (ActualWidth < 1399)
-            {   // a small screen (GitHub's machine is 1024 wide) caps a window at its own width; SWP_NOSENDCHANGING (0x400) goes past that cap
-                var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-                SetPastScreen(new System.Windows.Interop.WindowInteropHelper(this).Handle, IntPtr.Zero, 0, 0, (int)(1400 * dpi.DpiScaleX), (int)(ActualHeight * dpi.DpiScaleY), 0x2 | 0x4 | 0x10 | 0x400);
-                SelfTest.Pump(300); UpdateLayout();
-            }
-            { var row = (FrameworkElement)CmdBar.Parent; var any = new Size(double.PositiveInfinity, double.PositiveInfinity); FilterBar.Measure(any);
-              check("DIAG widen", true, $"(Width {Width:0} actual {ActualWidth:0} state {WindowState} screen {SystemParameters.PrimaryScreenWidth:0} dpi {System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX} row {row.ActualWidth:0} row parent {(row.Parent as FrameworkElement)?.ActualWidth:0} root {(Content as FrameworkElement)?.ActualWidth:0} filters {FilterBar.DesiredSize.Width:0})");
-              var vis = bar.Select(b => b.Visibility).ToList(); foreach (var b in bar) b.Visibility = Visibility.Visible; CmdBar.Measure(any);
-              check("DIAG all buttons", true, $"(need {CmdBar.DesiredSize.Width:0} + filters {FilterBar.DesiredSize.Width:0}, row {row.ActualWidth:0})");
-              for (int i = 0; i < bar.Count; i++) bar[i].Visibility = vis[i]; }
+            // the window's contents are laid out 1400 wide, whatever the screen: a window itself can't be wider than a small screen (GitHub's is 1024)
+            var inside = (FrameworkElement)Content; Width = full; inside.Width = 1400; SelfTest.Pump(300); UpdateLayout();
             check("filters: widening brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");
-            Width = full; Go(find);
+            inside.Width = double.NaN; Go(find);
             check("filters: leaving the search brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");
         }
 

@@ -95,7 +95,7 @@ public static class ShellMenu
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr h);
 
     private static readonly Guid IID_IShellFolder = new("000214E6-0000-0000-C000-000000000046"), IID_IContextMenu = new("000214E4-0000-0000-C000-000000000046");
-    private const uint CMF_NORMAL = 0, CMF_EXTENDEDVERBS = 0x100, CMIC_MASK_UNICODE = 0x4000, CMIC_MASK_PTINVOKE = 0x20000000;
+    private const uint CMF_NORMAL = 0, CMF_EXTENDEDVERBS = 0x100, CMF_SYNCCASCADEMENU = 0x1000, CMIC_MASK_UNICODE = 0x4000, CMIC_MASK_PTINVOKE = 0x20000000;
 
     internal sealed class Bound : IDisposable
     {
@@ -310,7 +310,8 @@ public static class ShellMenu
         var hmenu = CreatePopupMenu();
         try
         {
-            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL | (extended ? CMF_EXTENDEDVERBS : 0));
+            // SYNCCASCADEMENU: without it Windows may fill "Send to" a moment later, so it is still blank when read here and gets left out
+            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_SYNCCASCADEMENU | (extended ? CMF_EXTENDEDVERBS : 0));
             var s = new Session { B = b, Menu = hmenu, Owner = owner }; s.Items = Read(b, hmenu, 0); return s;
         }
         catch { DestroyMenu(hmenu); b.Dispose(); return null; }
@@ -368,14 +369,14 @@ public static class ShellMenu
         finally { DestroyMenu(hmenu); }
     }
 
-    internal static List<string> Probe(IReadOnlyList<string> paths)
+    internal static List<string> Probe(IReadOnlyList<string> paths, uint flags)
     {
         var outp = new List<string>();
         using var b = Bound.Create(paths, IntPtr.Zero); if (b == null) return outp;
         var hmenu = CreatePopupMenu();
         try
         {
-            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags);
             for (uint i = 0; i < GetMenuItemCount(hmenu); i++)
             {
                 var sb = new System.Text.StringBuilder(256); GetMenuStringW(hmenu, i, sb, 256, 0x400);

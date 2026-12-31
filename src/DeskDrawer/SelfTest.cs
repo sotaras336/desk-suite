@@ -140,8 +140,8 @@ public static partial class SelfTest
             ShellMenu.WarmUp(); for (int i = 0; i < 200 && ShellMenu.FolderSample == null; i++) Thread.Sleep(100);
             // "Send to" is what people use, so it must be there whenever Windows puts it in the menu; a machine where Windows doesn't (GitHub's) is checked with another submenu
             bool offered = ShellMenu.TopNames(new[] { f1 }).Contains("Send to");
-            Check("DIAG send to (test file)", true, "(" + string.Join(" / ", ShellMenu.Probe(new[] { f1 })) + ")");
-            Check("DIAG send to (sample)", true, "(" + string.Join(" / ", ShellMenu.Probe(new[] { System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DeskDrawer menu sample", "sample.txt") })) + " | SendTo folder: " + string.Join(", ", System.IO.Directory.GetFiles(Environment.GetFolderPath(Environment.SpecialFolder.SendTo)).Select(System.IO.Path.GetFileName)) + ")");
+            Check("DIAG send to (test file)", true, "(" + string.Join(" / ", ShellMenu.Probe(new[] { f1 }, 0)) + ")");
+            Check("DIAG send to (sample)", true, "(" + string.Join(" / ", ShellMenu.Probe(new[] { f1 }, 0x1000)) + " | SendTo folder: " + string.Join(", ", System.IO.Directory.GetFiles(Environment.GetFolderPath(Environment.SpecialFolder.SendTo)).Select(System.IO.Path.GetFileName)) + ")");
             var top = ShellMenu.FileSample?.FirstOrDefault(x => offered ? x.Text == "Send to" : x.Children != null);
             var send = top?.Children?.FirstOrDefault(x => !x.Separator);
             Check("More options: Windows entries are read ahead and found by name", ShellMenu.FileSample != null && ShellMenu.FolderSample != null && send != null && ShellMenu.Find(ShellMenu.FileSample, new[] { top!.Text.ToLowerInvariant(), send.Text }) == send && ShellMenu.Find(ShellMenu.FileSample, new[] { "no such entry" }) == null, $"(Send to in Windows' menu: {offered}; {ShellMenu.FileSample?.Count(x => !x.Separator)} for a file: " + string.Join(", ", ShellMenu.FileSample?.Where(x => !x.Separator).Select(x => x.Text) ?? Array.Empty<string>()) + ")");
