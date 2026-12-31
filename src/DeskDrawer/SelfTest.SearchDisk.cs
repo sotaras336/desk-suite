@@ -225,6 +225,11 @@ public partial class MainWindow
                 SetPastScreen(new System.Windows.Interop.WindowInteropHelper(this).Handle, IntPtr.Zero, 0, 0, (int)(1400 * dpi.DpiScaleX), (int)(ActualHeight * dpi.DpiScaleY), 0x2 | 0x4 | 0x10 | 0x400);
                 SelfTest.Pump(300); UpdateLayout();
             }
+            { var row = (FrameworkElement)CmdBar.Parent; var any = new Size(double.PositiveInfinity, double.PositiveInfinity); FilterBar.Measure(any);
+              check("DIAG widen", true, $"(Width {Width:0} actual {ActualWidth:0} state {WindowState} screen {SystemParameters.PrimaryScreenWidth:0} dpi {System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX} row {row.ActualWidth:0} row parent {(row.Parent as FrameworkElement)?.ActualWidth:0} root {(Content as FrameworkElement)?.ActualWidth:0} filters {FilterBar.DesiredSize.Width:0})");
+              var vis = bar.Select(b => b.Visibility).ToList(); foreach (var b in bar) b.Visibility = Visibility.Visible; CmdBar.Measure(any);
+              check("DIAG all buttons", true, $"(need {CmdBar.DesiredSize.Width:0} + filters {FilterBar.DesiredSize.Width:0}, row {row.ActualWidth:0})");
+              for (int i = 0; i < bar.Count; i++) bar[i].Visibility = vis[i]; }
             check("filters: widening brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");
             Width = full; Go(find);
             check("filters: leaving the search brings every button back", bar.All(b => b.IsVisible), $"{bar.Count(b => b.IsVisible)} of {bar.Count}");

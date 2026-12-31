@@ -368,6 +368,37 @@ public static class ShellMenu
         finally { DestroyMenu(hmenu); }
     }
 
+    internal static List<string> Probe(IReadOnlyList<string> paths)
+    {
+        var outp = new List<string>();
+        using var b = Bound.Create(paths, IntPtr.Zero); if (b == null) return outp;
+        var hmenu = CreatePopupMenu();
+        try
+        {
+            b.Menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+            for (uint i = 0; i < GetMenuItemCount(hmenu); i++)
+            {
+                var sb = new System.Text.StringBuilder(256); GetMenuStringW(hmenu, i, sb, 256, 0x400);
+                if (!sb.ToString().Replace("&", "").StartsWith("Send")) continue;
+                var mii = new MENUITEMINFO { cbSize = (uint)Marshal.SizeOf<MENUITEMINFO>(), fMask = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x100 };
+                GetMenuItemInfoW(hmenu, i, true, ref mii);
+                outp.Add($"'{sb}' type {mii.fType:X} id {mii.wID} sub {mii.hSubMenu != IntPtr.Zero} menu3 {b.Menu3 != null}");
+                if (mii.hSubMenu == IntPtr.Zero) continue;
+                outp.Add($"before init {GetMenuItemCount(mii.hSubMenu)}");
+                if (b.Menu3 != null) b.Menu3.HandleMenuMsg2(0x117, mii.hSubMenu, (IntPtr)(i & 0xFFFF), out _); else b.Menu2?.HandleMenuMsg(0x117, mii.hSubMenu, (IntPtr)(i & 0xFFFF));
+                int n = GetMenuItemCount(mii.hSubMenu); outp.Add($"after init {n}");
+                for (uint k = 0; k < n; k++)
+                {
+                    var c = new MENUITEMINFO { cbSize = (uint)Marshal.SizeOf<MENUITEMINFO>(), fMask = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x100 }; GetMenuItemInfoW(mii.hSubMenu, k, true, ref c);
+                    var t = new System.Text.StringBuilder(256); GetMenuStringW(mii.hSubMenu, k, t, 256, 0x400);
+                    outp.Add($"[{k}] type {c.fType:X} cch {c.cch} '{t}'");
+                }
+            }
+            return outp;
+        }
+        finally { DestroyMenu(hmenu); }
+    }
+
     /// How many entries the shell would show for these files (used by the self-test; nothing is displayed).
     public static int CountItems(IReadOnlyList<string> paths, IntPtr owner)
     {
